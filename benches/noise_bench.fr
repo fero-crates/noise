@@ -1,0 +1,107 @@
+use std::bench::{Bencher, black_box};
+
+use noise::{Fbm, Noise2, Noise3, Perlin, Simplex, TileableNoise2, Worley};
+
+#[bench]
+fn perlin_2d_1024(b: &mut Bencher) {
+    let p = Perlin::new(42);
+    b.iter(|| {
+        let mut acc = 0.0;
+        for i in 0..1024 {
+            let f = i as f64 * 0.037;
+            acc += black_box(p).sample2(black_box(f), black_box(f * 0.71));
+        }
+        black_box(acc)
+    });
+}
+
+#[bench]
+fn perlin_3d_1024(b: &mut Bencher) {
+    let p = Perlin::new(42);
+    b.iter(|| {
+        let mut acc = 0.0;
+        for i in 0..1024 {
+            let f = i as f64 * 0.037;
+            acc += black_box(p).sample3(black_box(f), black_box(f * 0.71), black_box(f * 0.43));
+        }
+        black_box(acc)
+    });
+}
+
+#[bench]
+fn simplex_2d_1024(b: &mut Bencher) {
+    let s = Simplex::new(42);
+    b.iter(|| {
+        let mut acc = 0.0;
+        for i in 0..1024 {
+            let f = i as f64 * 0.037;
+            acc += black_box(s).sample2(black_box(f), black_box(f * 0.71));
+        }
+        black_box(acc)
+    });
+}
+
+#[bench]
+fn simplex_3d_1024(b: &mut Bencher) {
+    let s = Simplex::new(42);
+    b.iter(|| {
+        let mut acc = 0.0;
+        for i in 0..1024 {
+            let f = i as f64 * 0.037;
+            acc += black_box(s).sample3(black_box(f), black_box(f * 0.71), black_box(f * 0.43));
+        }
+        black_box(acc)
+    });
+}
+
+#[bench]
+fn simplex_2d_tileable_1024(b: &mut Bencher) {
+    let s = Simplex::new(42);
+    b.iter(|| {
+        let mut acc = 0.0;
+        for i in 0..1024 {
+            let f = i as f64 * 0.037;
+            acc += black_box(s).sample2_tileable(black_box(f), black_box(f * 0.71), 8.0, 8.0);
+        }
+        black_box(acc)
+    });
+}
+
+#[bench]
+fn worley_2d_1024(b: &mut Bencher) {
+    let w = Worley::new(42);
+    b.iter(|| {
+        let mut acc = 0.0;
+        for i in 0..1024 {
+            let f = i as f64 * 0.037;
+            acc += black_box(w).sample2(black_box(f), black_box(f * 0.71));
+        }
+        black_box(acc)
+    });
+}
+
+#[bench]
+fn worley_3d_1024(b: &mut Bencher) {
+    let w = Worley::new(42);
+    b.iter(|| {
+        let mut acc = 0.0;
+        for i in 0..1024 {
+            let f = i as f64 * 0.037;
+            acc += black_box(w).sample3(black_box(f), black_box(f * 0.71), black_box(f * 0.43));
+        }
+        black_box(acc)
+    });
+}
+
+#[bench]
+fn fbm_simplex_2d_6oct_1024(b: &mut Bencher) {
+    let fbm = Fbm::new(Simplex::new(42)).with_octaves(6);
+    b.iter(|| {
+        let mut acc = 0.0;
+        for i in 0..1024 {
+            let f = i as f64 * 0.037;
+            acc += black_box(fbm).sample2(black_box(f), black_box(f * 0.71));
+        }
+        black_box(acc)
+    });
+}

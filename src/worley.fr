@@ -1,0 +1,440 @@
+//! 2D and 3D Worley (cellular / Voronoi) noise with native periodic cell tiling.
+
+use crate::{
+    Noise2, Noise3, Seedable, TileableNoise2, TileableNoise3,
+    hash::{clamp, hash_to_signed_f64, hash2, hash3, lattice_period, mix32, wrap_i32},
+};
+
+/// Distance metric used by [`Worley`] cellular noise.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DistanceMetric {
+    /// Standard Euclidean distance: `sqrt(dx^2 + dy^2 [+ dz^2])`.
+    Euclidean,
+    /// Squared Euclidean distance: `dx^2 + dy^2 [+ dz^2]` (faster, sharper ridges).
+    EuclideanSquared,
+    /// Manhattan (taxicab / L1) distance: `|dx| + |dy| [+ |dz|]`.
+    Manhattan,
+    /// Chebyshev (chessboard / L-infinity) distance: `max(|dx|, |dy| [, |dz|])`.
+    Chebyshev,
+}
+
+impl Default for DistanceMetric {
+    #[inline]
+    fn default() -> DistanceMetric {
+        DistanceMetric::Euclidean
+    }
+}
+
+/// Output value mode for [`Worley`] cellular noise.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ReturnType {
+    /// Distance to the nearest feature point (`F1`).
+    Distance,
+    /// Distance to the second-nearest feature point (`F2`).
+    Distance2,
+    /// Difference between second-nearest and nearest distances (`F2 - F1`, highlights cell
+    /// borders).
+    Distance2Sub,
+    /// Average of nearest and second-nearest distances (`(F1 + F2) / 2`).
+    Distance2Add,
+    /// Product of nearest and second-nearest distances (`F1 * F2`).
+    Distance2Mul,
+    /// Constant deterministic value per Voronoi cell in `[-1.0, 1.0]`.
+    CellValue,
+}
+
+impl Default for ReturnType {
+    #[inline]
+    fn default() -> ReturnType {
+        ReturnType::Distance
+    }
+}
+
+/// Raw result of evaluating a [`Worley`] noise sample.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct WorleySample {
+    /// Distance to the closest feature point (`F1`, according to the configured
+    /// [`DistanceMetric`]).
+    pub f1: f64,
+    /// Distance to the second-closest feature point (`F2`).
+    pub f2: f64,
+    /// Deterministic cell value in `[-1.0, 1.0]` associated with the closest feature point.
+    pub cell_value: f64,
+}
+
+/// 2D and 3D Worley (cellular / Voronoi) noise generator.
+///
+/// Places one jittered feature point inside each unit grid cell and evaluates the
+/// distances to the nearest (`F1`) and second-nearest (`F2`) feature points in the
+/// surrounding 3x3 (2D) or 3x3x3 (3D) neighborhood.
+///
+/// The [`Noise2`], [`Noise3`], [`TileableNoise2`], and [`TileableNoise3`] trait methods
+/// return normalized values in `[-1.0, 1.0]` so `Worley` composes directly with [`crate::Fbm`].
+/// For unnormalized distances, call [`Worley::evaluate2`], [`Worley::evaluate3`],
+/// [`Worley::evaluate2_tileable`], or [`Worley::evaluate3_tileable`].
+///
+/// # Examples
+///
+/// ```
+/// use noise::{DistanceMetric, Noise2, ReturnType, TileableNoise2, Worley};
+///
+/// let cracks = Worley::new(7)
+///     .with_distance_metric(DistanceMetric::Euclidean)
+///     .with_return_type(ReturnType::Distance2Sub);
+///
+/// let a = cracks.sample2_tileable(0.25, 1.75, 4.0, 4.0);
+/// let b = cracks.sample2_tileable(4.25, 5.75, 4.0, 4.0);
+/// assert!((a - b).abs() < 1e-12);
+/// assert!(a >= -1.0 && a <= 1.0);
+/// ```
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Worley {
+    seed: u32,
+    jitter: f64,
+    distance_metric: DistanceMetric,
+    return_type: ReturnType,
+}
+
+impl Worley {
+    /// Creates a new Worley noise generator with default settings
+    /// (`jitter = 1.0`, [`DistanceMetric::Euclidean`], [`ReturnType::Distance`]).
+    #[inline]
+    pub const fn new(seed: u32) -> Worley {
+        Worley {
+            seed,
+            jitter: 1.0,
+            distance_metric: DistanceMetric::Euclidean,
+            return_type: ReturnType::Distance,
+        }
+    }
+
+    /// Sets the feature-point jitter amount, clamped to `[0.0, 1.0]`.
+    ///
+    /// A jitter of `0.0` places every feature point at the exact center of its cell;
+    /// `1.0` allows feature points anywhere inside their cell.
+    #[inline]
+    pub fn with_jitter(mut self, jitter: f64) -> Worley {
+        self.jitter = clamp(jitter, 0.0, 1.0);
+        self
+    }
+
+    /// Sets the distance metric used to measure feature-point distances.
+    #[inline]
+    pub const fn with_distance_metric(mut self, metric: DistanceMetric) -> Worley {
+        self.distance_metric = metric;
+        self
+    }
+
+    /// Sets the output value mode returned by [`Noise2`] / [`Noise3`] trait methods.
+    #[inline]
+    pub const fn with_return_type(mut self, return_type: ReturnType) -> Worley {
+        self.return_type = return_type;
+        self
+    }
+
+    /// Returns the configured jitter amount in `[0.0, 1.0]`.
+    #[inline]
+    pub const fn jitter(&self) -> f64 {
+        self.jitter
+    }
+
+    /// Returns the configured [`DistanceMetric`].
+    #[inline]
+    pub const fn distance_metric(&self) -> DistanceMetric {
+        self.distance_metric
+    }
+
+    /// Returns the configured [`ReturnType`].
+    #[inline]
+    pub const fn return_type(&self) -> ReturnType {
+        self.return_type
+    }
+
+    /// Evaluates raw 2D Worley features (`f1`, `f2`, and `cell_value`).
+    pub fn evaluate2(&self, x: f64, y: f64) -> WorleySample {
+        let cx = x.floor() as i32;
+        let cy = y.floor() as i32;
+
+        let mut d1 = f64::INFINITY;
+        let mut d2 = f64::INFINITY;
+        let mut closest_hash = 0u32;
+
+        let mut oy = -1i32;
+        while oy <= 1 {
+            let ny = cy.wrapping_add(oy);
+            let mut ox = -1i32;
+            while ox <= 1 {
+                let nx = cx.wrapping_add(ox);
+                let h = hash2(self.seed, nx, ny);
+                let (px, py) = feature_point2(nx, ny, h, self.jitter);
+                let dist = self.distance2(px - x, py - y);
+                if dist < d1 {
+                    d2 = d1;
+                    d1 = dist;
+                    closest_hash = h;
+                } else if dist < d2 {
+                    d2 = dist;
+                }
+                ox += 1;
+            }
+            oy += 1;
+        }
+
+        self.finalize_sample(d1, d2, closest_hash)
+    }
+
+    /// Evaluates raw 3D Worley features (`f1`, `f2`, and `cell_value`).
+    pub fn evaluate3(&self, x: f64, y: f64, z: f64) -> WorleySample {
+        let cx = x.floor() as i32;
+        let cy = y.floor() as i32;
+        let cz = z.floor() as i32;
+
+        let mut d1 = f64::INFINITY;
+        let mut d2 = f64::INFINITY;
+        let mut closest_hash = 0u32;
+
+        let mut oz = -1i32;
+        while oz <= 1 {
+            let nz = cz.wrapping_add(oz);
+            let mut oy = -1i32;
+            while oy <= 1 {
+                let ny = cy.wrapping_add(oy);
+                let mut ox = -1i32;
+                while ox <= 1 {
+                    let nx = cx.wrapping_add(ox);
+                    let h = hash3(self.seed, nx, ny, nz);
+                    let (px, py, pz) = feature_point3(nx, ny, nz, h, self.jitter);
+                    let dist = self.distance3(px - x, py - y, pz - z);
+                    if dist < d1 {
+                        d2 = d1;
+                        d1 = dist;
+                        closest_hash = h;
+                    } else if dist < d2 {
+                        d2 = dist;
+                    }
+                    ox += 1;
+                }
+                oy += 1;
+            }
+            oz += 1;
+        }
+
+        self.finalize_sample(d1, d2, closest_hash)
+    }
+
+    /// Evaluates raw 2D Worley features with seamless periodic cell wrapping.
+    pub fn evaluate2_tileable(&self, x: f64, y: f64, period_x: f64, period_y: f64) -> WorleySample {
+        let (px_int, sx) = lattice_period(period_x);
+        let (py_int, sy) = lattice_period(period_y);
+        let x = x * sx;
+        let y = y * sy;
+
+        let cx = x.floor() as i32;
+        let cy = y.floor() as i32;
+
+        let mut d1 = f64::INFINITY;
+        let mut d2 = f64::INFINITY;
+        let mut closest_hash = 0u32;
+
+        let mut oy = -1i32;
+        while oy <= 1 {
+            let ny = cy.wrapping_add(oy);
+            let wy = wrap_i32(ny, py_int);
+            let mut ox = -1i32;
+            while ox <= 1 {
+                let nx = cx.wrapping_add(ox);
+                let wx = wrap_i32(nx, px_int);
+                let h = hash2(self.seed, wx, wy);
+                let (px, py) = feature_point2(nx, ny, h, self.jitter);
+                let dist = self.distance2(px - x, py - y);
+                if dist < d1 {
+                    d2 = d1;
+                    d1 = dist;
+                    closest_hash = h;
+                } else if dist < d2 {
+                    d2 = dist;
+                }
+                ox += 1;
+            }
+            oy += 1;
+        }
+
+        self.finalize_sample(d1, d2, closest_hash)
+    }
+
+    /// Evaluates raw 3D Worley features with seamless periodic cell wrapping.
+    pub fn evaluate3_tileable(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> WorleySample {
+        let (px_int, sx) = lattice_period(period_x);
+        let (py_int, sy) = lattice_period(period_y);
+        let (pz_int, sz) = lattice_period(period_z);
+        let x = x * sx;
+        let y = y * sy;
+        let z = z * sz;
+
+        let cx = x.floor() as i32;
+        let cy = y.floor() as i32;
+        let cz = z.floor() as i32;
+
+        let mut d1 = f64::INFINITY;
+        let mut d2 = f64::INFINITY;
+        let mut closest_hash = 0u32;
+
+        let mut oz = -1i32;
+        while oz <= 1 {
+            let nz = cz.wrapping_add(oz);
+            let wz = wrap_i32(nz, pz_int);
+            let mut oy = -1i32;
+            while oy <= 1 {
+                let ny = cy.wrapping_add(oy);
+                let wy = wrap_i32(ny, py_int);
+                let mut ox = -1i32;
+                while ox <= 1 {
+                    let nx = cx.wrapping_add(ox);
+                    let wx = wrap_i32(nx, px_int);
+                    let h = hash3(self.seed, wx, wy, wz);
+                    let (px, py, pz) = feature_point3(nx, ny, nz, h, self.jitter);
+                    let dist = self.distance3(px - x, py - y, pz - z);
+                    if dist < d1 {
+                        d2 = d1;
+                        d1 = dist;
+                        closest_hash = h;
+                    } else if dist < d2 {
+                        d2 = dist;
+                    }
+                    ox += 1;
+                }
+                oy += 1;
+            }
+            oz += 1;
+        }
+
+        self.finalize_sample(d1, d2, closest_hash)
+    }
+
+    #[inline]
+    fn distance2(&self, dx: f64, dy: f64) -> f64 {
+        match self.distance_metric {
+            DistanceMetric::Euclidean | DistanceMetric::EuclideanSquared => dx * dx + dy * dy,
+            DistanceMetric::Manhattan => dx.abs() + dy.abs(),
+            DistanceMetric::Chebyshev => dx.abs().max(dy.abs()),
+        }
+    }
+
+    #[inline]
+    fn distance3(&self, dx: f64, dy: f64, dz: f64) -> f64 {
+        match self.distance_metric {
+            DistanceMetric::Euclidean | DistanceMetric::EuclideanSquared => {
+                dx * dx + dy * dy + dz * dz
+            }
+            DistanceMetric::Manhattan => dx.abs() + dy.abs() + dz.abs(),
+            DistanceMetric::Chebyshev => dx.abs().max(dy.abs()).max(dz.abs()),
+        }
+    }
+
+    #[inline]
+    fn finalize_sample(&self, d1: f64, d2: f64, closest_hash: u32) -> WorleySample {
+        let (f1, f2) = match self.distance_metric {
+            DistanceMetric::Euclidean => (d1.sqrt(), d2.sqrt()),
+            _ => (d1, d2),
+        };
+        let cell_value = hash_to_signed_f64(mix32(closest_hash ^ 0xA24B_AED5));
+        WorleySample { f1, f2, cell_value }
+    }
+
+    #[inline]
+    fn map_return(&self, s: WorleySample) -> f64 {
+        match self.return_type {
+            ReturnType::Distance => clamp(s.f1 * 2.0 - 1.0, -1.0, 1.0),
+            ReturnType::Distance2 => clamp(s.f2 - 1.0, -1.0, 1.0),
+            ReturnType::Distance2Sub => clamp((s.f2 - s.f1) * 2.0 - 1.0, -1.0, 1.0),
+            ReturnType::Distance2Add => clamp((s.f1 + s.f2) - 1.0, -1.0, 1.0),
+            ReturnType::Distance2Mul => clamp((s.f1 * s.f2) * 2.0 - 1.0, -1.0, 1.0),
+            ReturnType::CellValue => s.cell_value,
+        }
+    }
+}
+
+#[inline]
+fn feature_point2(nx: i32, ny: i32, h: u32, jitter: f64) -> (f64, f64) {
+    let ux = (h & 0xFFFF) as f64 * (1.0 / 65536.0);
+    let uy = ((h >> 16) & 0xFFFF) as f64 * (1.0 / 65536.0);
+    let px = nx as f64 + 0.5 + (ux - 0.5) * jitter;
+    let py = ny as f64 + 0.5 + (uy - 0.5) * jitter;
+    (px, py)
+}
+
+#[inline]
+fn feature_point3(nx: i32, ny: i32, nz: i32, h: u32, jitter: f64) -> (f64, f64, f64) {
+    let h2 = mix32(h ^ 0x517C_C1B7);
+    let ux = (h & 0xFFFF) as f64 * (1.0 / 65536.0);
+    let uy = ((h >> 16) & 0xFFFF) as f64 * (1.0 / 65536.0);
+    let uz = (h2 & 0xFFFF) as f64 * (1.0 / 65536.0);
+    let px = nx as f64 + 0.5 + (ux - 0.5) * jitter;
+    let py = ny as f64 + 0.5 + (uy - 0.5) * jitter;
+    let pz = nz as f64 + 0.5 + (uz - 0.5) * jitter;
+    (px, py, pz)
+}
+
+impl Default for Worley {
+    #[inline]
+    fn default() -> Worley {
+        Worley::new(0)
+    }
+}
+
+impl Seedable for Worley {
+    #[inline]
+    fn seed(&self) -> u32 {
+        self.seed
+    }
+
+    #[inline]
+    fn with_seed(mut self, seed: u32) -> Worley {
+        self.seed = seed;
+        self
+    }
+}
+
+impl Noise2 for Worley {
+    #[inline]
+    fn sample2(&self, x: f64, y: f64) -> f64 {
+        self.map_return(self.evaluate2(x, y))
+    }
+}
+
+impl Noise3 for Worley {
+    #[inline]
+    fn sample3(&self, x: f64, y: f64, z: f64) -> f64 {
+        self.map_return(self.evaluate3(x, y, z))
+    }
+}
+
+impl TileableNoise2 for Worley {
+    #[inline]
+    fn sample2_tileable(&self, x: f64, y: f64, period_x: f64, period_y: f64) -> f64 {
+        self.map_return(self.evaluate2_tileable(x, y, period_x, period_y))
+    }
+}
+
+impl TileableNoise3 for Worley {
+    #[inline]
+    fn sample3_tileable(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> f64 {
+        self.map_return(self.evaluate3_tileable(x, y, z, period_x, period_y, period_z))
+    }
+}

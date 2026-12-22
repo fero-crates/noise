@@ -1,0 +1,352 @@
+//! Multi-octave Fractal Brownian Motion (FBM) layering over any noise source.
+
+use crate::{
+    Noise2, Noise3, TileableNoise2, TileableNoise3,
+    hash::{assert_positive_period2, assert_positive_period3},
+};
+
+/// Octave combination mode for [`Fbm`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FractalMode {
+    /// Classic fractional Brownian motion: sums raw octaves `n`.
+    Standard,
+    /// Billowy cloud/hill fractal: folds each octave via `2 * |n| - 1`.
+    Billow,
+    /// Ridged mountain fractal: sharpens creases via `1 - 2 * |n|`.
+    Ridged,
+}
+
+impl Default for FractalMode {
+    #[inline]
+    fn default() -> FractalMode {
+        FractalMode::Standard
+    }
+}
+
+// Per-octave constant domain shifts for octaves >= 1 to prevent origin correlation
+// (e.g. Perlin(0, 0) == 0 across all octaves). Adding a constant shift preserves exact
+// periodicity for any periodic function.
+const OCTAVE_SHIFT_X: f64 = 19.19;
+const OCTAVE_SHIFT_Y: f64 = 47.37;
+const OCTAVE_SHIFT_Z: f64 = 31.73;
+
+/// Multi-octave Fractal Brownian Motion (FBM) combinator over any base noise source `N`.
+///
+/// Supports `Standard`, `Billow`, and `Ridged` fractal modes, configurable octaves,
+/// base frequency, lacunarity (frequency multiplier per octave), persistence (amplitude
+/// multiplier per octave), and optional amplitude normalization to `[-1.0, 1.0]`.
+///
+/// When `N` implements [`TileableNoise2`] or [`TileableNoise3`], `Fbm<N>` also implements
+/// seamless tiling by scaling each octave's period in lockstep with its frequency.
+///
+/// # Examples
+///
+/// ```
+/// use noise::{Fbm, FractalMode, Noise2, Simplex, TileableNoise2};
+///
+/// let fbm = Fbm::new(Simplex::new(42))
+///     .with_octaves(5)
+///     .with_frequency(1.0)
+///     .with_lacunarity(2.0)
+///     .with_persistence(0.5)
+///     .with_mode(FractalMode::Standard);
+///
+/// let v = fbm.sample2(1.2, 3.4);
+/// assert!(v >= -1.0 && v <= 1.0);
+///
+/// let a = fbm.sample2_tileable(0.5, 2.5, 4.0, 4.0);
+/// let b = fbm.sample2_tileable(4.5, 6.5, 4.0, 4.0);
+/// assert!((a - b).abs() < 1e-12);
+/// ```
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Fbm<N> {
+    source: N,
+    octaves: usize,
+    frequency: f64,
+    lacunarity: f64,
+    persistence: f64,
+    mode: FractalMode,
+    normalized: bool,
+}
+
+impl<N> Fbm<N> {
+    /// Default number of octaves (`6`).
+    pub const DEFAULT_OCTAVES: usize = 6;
+    /// Default base frequency (`1.0`).
+    pub const DEFAULT_FREQUENCY: f64 = 1.0;
+    /// Default lacunarity (`2.0`).
+    pub const DEFAULT_LACUNARITY: f64 = 2.0;
+    /// Default persistence (`0.5`).
+    pub const DEFAULT_PERSISTENCE: f64 = 0.5;
+
+    /// Creates a new `Fbm` combinator wrapping `source` with default parameters.
+    #[inline]
+    pub const fn new(source: N) -> Fbm<N> {
+        Fbm {
+            source,
+            octaves: Self::DEFAULT_OCTAVES,
+            frequency: Self::DEFAULT_FREQUENCY,
+            lacunarity: Self::DEFAULT_LACUNARITY,
+            persistence: Self::DEFAULT_PERSISTENCE,
+            mode: FractalMode::Standard,
+            normalized: true,
+        }
+    }
+
+    /// Sets the number of octaves (clamped to at least `1`).
+    #[inline]
+    pub fn with_octaves(mut self, octaves: usize) -> Fbm<N> {
+        self.octaves = if octaves == 0 { 1 } else { octaves };
+        self
+    }
+
+    /// Sets the base sampling frequency (must be finite and positive).
+    #[inline]
+    pub fn with_frequency(mut self, frequency: f64) -> Fbm<N> {
+        assert!(
+            frequency > 0.0 && frequency.is_finite(),
+            "FBM frequency must be finite and positive"
+        );
+        self.frequency = frequency;
+        self
+    }
+
+    /// Sets the lacunarity (frequency multiplier between successive octaves; must be finite and
+    /// positive).
+    #[inline]
+    pub fn with_lacunarity(mut self, lacunarity: f64) -> Fbm<N> {
+        assert!(
+            lacunarity > 0.0 && lacunarity.is_finite(),
+            "FBM lacunarity must be finite and positive"
+        );
+        self.lacunarity = lacunarity;
+        self
+    }
+
+    /// Sets the persistence / gain (amplitude multiplier between successive octaves).
+    #[inline]
+    pub fn with_persistence(mut self, persistence: f64) -> Fbm<N> {
+        assert!(
+            persistence >= 0.0 && persistence.is_finite(),
+            "FBM persistence must be finite and non-negative"
+        );
+        self.persistence = persistence;
+        self
+    }
+
+    /// Sets the fractal octave shaping mode ([`FractalMode::Standard`], [`FractalMode::Billow`], or
+    /// [`FractalMode::Ridged`]).
+    #[inline]
+    pub const fn with_mode(mut self, mode: FractalMode) -> Fbm<N> {
+        self.mode = mode;
+        self
+    }
+
+    /// Controls whether the summed octaves are divided by the total amplitude sum
+    /// to keep the result normalized within `[-1.0, 1.0]` (default: `true`).
+    #[inline]
+    pub const fn with_normalized(mut self, normalized: bool) -> Fbm<N> {
+        self.normalized = normalized;
+        self
+    }
+
+    /// Returns a reference to the underlying noise source.
+    #[inline]
+    pub fn source(&self) -> &N {
+        &self.source
+    }
+
+    /// Consumes the `Fbm` wrapper and returns the underlying noise source.
+    #[inline]
+    pub fn into_source(self) -> N {
+        self.source
+    }
+
+    /// Returns the number of octaves.
+    #[inline]
+    pub const fn octaves(&self) -> usize {
+        self.octaves
+    }
+
+    /// Returns the base frequency.
+    #[inline]
+    pub const fn frequency(&self) -> f64 {
+        self.frequency
+    }
+
+    /// Returns the lacunarity multiplier.
+    #[inline]
+    pub const fn lacunarity(&self) -> f64 {
+        self.lacunarity
+    }
+
+    /// Returns the persistence multiplier.
+    #[inline]
+    pub const fn persistence(&self) -> f64 {
+        self.persistence
+    }
+
+    /// Returns the active [`FractalMode`].
+    #[inline]
+    pub const fn mode(&self) -> FractalMode {
+        self.mode
+    }
+
+    /// Returns `true` if amplitude normalization is enabled.
+    #[inline]
+    pub const fn is_normalized(&self) -> bool {
+        self.normalized
+    }
+
+    #[inline]
+    fn shape_octave(&self, v: f64) -> f64 {
+        match self.mode {
+            FractalMode::Standard => v,
+            FractalMode::Billow => 2.0 * v.abs() - 1.0,
+            FractalMode::Ridged => 1.0 - 2.0 * v.abs(),
+        }
+    }
+}
+
+impl<N: Default> Default for Fbm<N> {
+    #[inline]
+    fn default() -> Fbm<N> {
+        Fbm::new(N::default())
+    }
+}
+
+impl<N: Noise2> Noise2 for Fbm<N> {
+    fn sample2(&self, x: f64, y: f64) -> f64 {
+        let mut sum = 0.0;
+        let mut amp = 1.0;
+        let mut max_amp = 0.0;
+        let mut freq = self.frequency;
+
+        let mut i = 0usize;
+        while i < self.octaves {
+            let shift_x = i as f64 * OCTAVE_SHIFT_X;
+            let shift_y = i as f64 * OCTAVE_SHIFT_Y;
+            let n = self.source.sample2(x * freq + shift_x, y * freq + shift_y);
+            sum += amp * self.shape_octave(n);
+            max_amp += amp;
+            freq *= self.lacunarity;
+            amp *= self.persistence;
+            i += 1;
+        }
+
+        if self.normalized && max_amp > 0.0 {
+            sum / max_amp
+        } else {
+            sum
+        }
+    }
+}
+
+impl<N: Noise3> Noise3 for Fbm<N> {
+    fn sample3(&self, x: f64, y: f64, z: f64) -> f64 {
+        let mut sum = 0.0;
+        let mut amp = 1.0;
+        let mut max_amp = 0.0;
+        let mut freq = self.frequency;
+
+        let mut i = 0usize;
+        while i < self.octaves {
+            let shift_x = i as f64 * OCTAVE_SHIFT_X;
+            let shift_y = i as f64 * OCTAVE_SHIFT_Y;
+            let shift_z = i as f64 * OCTAVE_SHIFT_Z;
+            let n = self
+                .source
+                .sample3(x * freq + shift_x, y * freq + shift_y, z * freq + shift_z);
+            sum += amp * self.shape_octave(n);
+            max_amp += amp;
+            freq *= self.lacunarity;
+            amp *= self.persistence;
+            i += 1;
+        }
+
+        if self.normalized && max_amp > 0.0 {
+            sum / max_amp
+        } else {
+            sum
+        }
+    }
+}
+
+impl<N: TileableNoise2> TileableNoise2 for Fbm<N> {
+    fn sample2_tileable(&self, x: f64, y: f64, period_x: f64, period_y: f64) -> f64 {
+        assert_positive_period2(period_x, period_y);
+
+        let mut sum = 0.0;
+        let mut amp = 1.0;
+        let mut max_amp = 0.0;
+        let mut freq = self.frequency;
+
+        let mut i = 0usize;
+        while i < self.octaves {
+            let shift_x = i as f64 * OCTAVE_SHIFT_X;
+            let shift_y = i as f64 * OCTAVE_SHIFT_Y;
+            let n = self.source.sample2_tileable(
+                x * freq + shift_x,
+                y * freq + shift_y,
+                period_x * freq,
+                period_y * freq,
+            );
+            sum += amp * self.shape_octave(n);
+            max_amp += amp;
+            freq *= self.lacunarity;
+            amp *= self.persistence;
+            i += 1;
+        }
+
+        if self.normalized && max_amp > 0.0 {
+            sum / max_amp
+        } else {
+            sum
+        }
+    }
+}
+
+impl<N: TileableNoise3> TileableNoise3 for Fbm<N> {
+    fn sample3_tileable(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> f64 {
+        assert_positive_period3(period_x, period_y, period_z);
+
+        let mut sum = 0.0;
+        let mut amp = 1.0;
+        let mut max_amp = 0.0;
+        let mut freq = self.frequency;
+
+        let mut i = 0usize;
+        while i < self.octaves {
+            let shift_x = i as f64 * OCTAVE_SHIFT_X;
+            let shift_y = i as f64 * OCTAVE_SHIFT_Y;
+            let shift_z = i as f64 * OCTAVE_SHIFT_Z;
+            let n = self.source.sample3_tileable(
+                x * freq + shift_x,
+                y * freq + shift_y,
+                z * freq + shift_z,
+                period_x * freq,
+                period_y * freq,
+                period_z * freq,
+            );
+            sum += amp * self.shape_octave(n);
+            max_amp += amp;
+            freq *= self.lacunarity;
+            amp *= self.persistence;
+            i += 1;
+        }
+
+        if self.normalized && max_amp > 0.0 {
+            sum / max_amp
+        } else {
+            sum
+        }
+    }
+}

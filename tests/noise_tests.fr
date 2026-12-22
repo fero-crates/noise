@@ -1,0 +1,556 @@
+use noise::{
+    DistanceMetric, Fbm, FractalMode, Noise2, Noise3, Perlin, ReturnType, Seedable, Simplex,
+    Tileable2, Tileable3, TileableNoise2, TileableNoise3, Worley, blend_tileable2, blend_tileable3,
+    grid2, grid2_tileable, grid3, grid3_tileable,
+};
+
+#[test]
+fn determinism_and_seeding() {
+    let p1 = Perlin::new(42);
+    let p2 = Perlin::default().with_seed(42);
+    let p3 = Perlin::new(43);
+    assert_eq!(p1.seed(), 42);
+    assert_eq!(p1, p2);
+    assert_eq!(p1.sample2(1.23, -4.56), p2.sample2(1.23, -4.56));
+    assert_eq!(p1.sample3(1.23, -4.56, 7.89), p2.sample3(1.23, -4.56, 7.89));
+    assert_ne!(p1.sample2(1.23, -4.56), p3.sample2(1.23, -4.56));
+
+    let s1 = Simplex::new(99);
+    let s2 = Simplex::default().with_seed(99);
+    let s3 = Simplex::new(100);
+    assert_eq!(s1.seed(), 99);
+    assert_eq!(s1.sample2(0.7, 2.3), s2.sample2(0.7, 2.3));
+    assert_eq!(s1.sample3(0.7, 2.3, -1.1), s2.sample3(0.7, 2.3, -1.1));
+    assert_ne!(s1.sample2(0.7, 2.3), s3.sample2(0.7, 2.3));
+
+    let w1 = Worley::new(777);
+    let w2 = Worley::default().with_seed(777);
+    let w3 = Worley::new(778);
+    assert_eq!(w1.seed(), 777);
+    assert_eq!(w1.sample2(3.1, -2.4), w2.sample2(3.1, -2.4));
+    assert_eq!(w1.sample3(3.1, -2.4, 0.5), w2.sample3(3.1, -2.4, 0.5));
+    assert_ne!(w1.sample2(3.1, -2.4), w3.sample2(3.1, -2.4));
+}
+
+#[test]
+fn perlin_range_lattice_zeros_and_continuity() {
+    let perlin = Perlin::new(1337);
+
+    // Classic Perlin property: gradient noise vanishes at integer lattice points.
+    for iy in -4..=4 {
+        for ix in -4..=4 {
+            assert!(perlin.sample2(ix as f64, iy as f64).abs() < 1e-12);
+            assert!(perlin.sample3(ix as f64, iy as f64, (ix + iy) as f64).abs() < 1e-12);
+        }
+    }
+
+    // 2D range and mean across 10,000 samples
+    let mut min2 = f64::INFINITY;
+    let mut max2 = f64::NEG_INFINITY;
+    let mut sum2 = 0.0;
+    let mut count2 = 0;
+    for iy in -50..50 {
+        for ix in -50..50 {
+            let x = ix as f64 * 0.23 + 0.17;
+            let y = iy as f64 * 0.29 - 0.11;
+            let v = perlin.sample2(x, y);
+            assert!(v.is_finite());
+            assert!(v >= -1.0 && v <= 1.0, "Perlin 2D out of range: {}", v);
+            if v < min2 {
+                min2 = v;
+            }
+            if v > max2 {
+                max2 = v;
+            }
+            sum2 += v;
+            count2 += 1;
+        }
+    }
+    assert!(min2 < -0.65 && max2 > 0.65, "Perlin 2D range too narrow: [{}, {}]", min2, max2);
+    assert!((sum2 / count2 as f64).abs() < 0.05);
+
+    // 3D range and mean across 8,000 samples
+    let mut min3 = f64::INFINITY;
+    let mut max3 = f64::NEG_INFINITY;
+    let mut sum3 = 0.0;
+    let mut count3 = 0;
+    for iz in -10..10 {
+        for iy in -10..10 {
+            for ix in -10..10 {
+                let x = ix as f64 * 0.31 + 0.13;
+                let y = iy as f64 * 0.37 - 0.19;
+                let z = iz as f64 * 0.41 + 0.27;
+                let v = perlin.sample3(x, y, z);
+                assert!(v.is_finite());
+                assert!(v >= -1.0 && v <= 1.0, "Perlin 3D out of range: {}", v);
+                if v < min3 {
+                    min3 = v;
+                }
+                if v > max3 {
+                    max3 = v;
+                }
+                sum3 += v;
+                count3 += 1;
+            }
+        }
+    }
+    assert!(min3 < -0.6 && max3 > 0.6, "Perlin 3D range too narrow: [{}, {}]", min3, max3);
+    assert!((sum3 / count3 as f64).abs() < 0.05);
+
+    // Continuity across lattice boundaries
+    let eps = 1e-4;
+    for &c in &[-2.0, -1.0, 0.0, 1.0, 5.0] {
+        let a = perlin.sample2(c - eps, 0.45);
+        let b = perlin.sample2(c + eps, 0.45);
+        assert!((a - b).abs() < 1e-2);
+        let a3 = perlin.sample3(c - eps, 0.45, -0.35);
+        let b3 = perlin.sample3(c + eps, 0.45, -0.35);
+        assert!((a3 - b3).abs() < 1e-2);
+    }
+}
+
+#[test]
+fn simplex_range_distribution_and_continuity() {
+    let simplex = Simplex::new(2026);
+
+    // 2D range
+    let mut min2 = f64::INFINITY;
+    let mut max2 = f64::NEG_INFINITY;
+    let mut sum2 = 0.0;
+    let mut count2 = 0;
+    for iy in -50..50 {
+        for ix in -50..50 {
+            let v = simplex.sample2(ix as f64 * 0.21 + 0.07, iy as f64 * 0.27 - 0.13);
+            assert!(v.is_finite());
+            assert!(v >= -1.0 && v <= 1.0, "Simplex 2D out of range: {}", v);
+            if v < min2 {
+                min2 = v;
+            }
+            if v > max2 {
+                max2 = v;
+            }
+            sum2 += v;
+            count2 += 1;
+        }
+    }
+    assert!(min2 < -0.7 && max2 > 0.7, "Simplex 2D range too narrow: [{}, {}]", min2, max2);
+    assert!((sum2 / count2 as f64).abs() < 0.05);
+
+    // 3D range
+    let mut min3 = f64::INFINITY;
+    let mut max3 = f64::NEG_INFINITY;
+    let mut sum3 = 0.0;
+    let mut count3 = 0;
+    for iz in -10..10 {
+        for iy in -10..10 {
+            for ix in -10..10 {
+                let v = simplex.sample3(
+                    ix as f64 * 0.29 + 0.11,
+                    iy as f64 * 0.33 - 0.07,
+                    iz as f64 * 0.37 + 0.19,
+                );
+                assert!(v.is_finite());
+                assert!(v >= -1.0 && v <= 1.0, "Simplex 3D out of range: {}", v);
+                if v < min3 {
+                    min3 = v;
+                }
+                if v > max3 {
+                    max3 = v;
+                }
+                sum3 += v;
+                count3 += 1;
+            }
+        }
+    }
+    assert!(min3 < -0.6 && max3 > 0.6, "Simplex 3D range too narrow: [{}, {}]", min3, max3);
+    assert!((sum3 / count3 as f64).abs() < 0.05);
+
+    // 4D range
+    let mut min4 = f64::INFINITY;
+    let mut max4 = f64::NEG_INFINITY;
+    for iw in -4..4 {
+        for iz in -4..4 {
+            for iy in -4..4 {
+                for ix in -4..4 {
+                    let v = simplex.sample4(
+                        ix as f64 * 0.37,
+                        iy as f64 * 0.41,
+                        iz as f64 * 0.43,
+                        iw as f64 * 0.47,
+                    );
+                    assert!(v.is_finite());
+                    assert!(v >= -1.0 && v <= 1.0, "Simplex 4D out of range: {}", v);
+                    if v < min4 {
+                        min4 = v;
+                    }
+                    if v > max4 {
+                        max4 = v;
+                    }
+                }
+            }
+        }
+    }
+    assert!(min4 < -0.5 && max4 > 0.5, "Simplex 4D range too narrow: [{}, {}]", min4, max4);
+
+    // Continuity
+    let eps = 1e-4;
+    let a = simplex.sample2(0.5 - eps, -0.5);
+    let b = simplex.sample2(0.5 + eps, -0.5);
+    assert!((a - b).abs() < 1e-2);
+    let a3 = simplex.sample3(0.5 - eps, -0.5, 1.25);
+    let b3 = simplex.sample3(0.5 + eps, -0.5, 1.25);
+    assert!((a3 - b3).abs() < 1e-2);
+}
+
+#[test]
+fn worley_metrics_return_types_and_jitter() {
+    // Zero jitter puts feature points at cell centers (ix + 0.5, iy + 0.5, iz + 0.5).
+    let regular = Worley::new(1).with_jitter(0.0);
+    assert_eq!(regular.jitter(), 0.0);
+    let s2 = regular.evaluate2(2.5, -3.5);
+    assert!(s2.f1.abs() < 1e-12);
+    assert!((s2.f2 - 1.0).abs() < 1e-12);
+    let s3 = regular.evaluate3(2.5, -3.5, 4.5);
+    assert!(s3.f1.abs() < 1e-12);
+    assert!((s3.f2 - 1.0).abs() < 1e-12);
+
+    // Test all metrics and return types stay within [-1.0, 1.0] and satisfy f2 >= f1 >= 0.
+    let metrics = [
+        DistanceMetric::Euclidean,
+        DistanceMetric::EuclideanSquared,
+        DistanceMetric::Manhattan,
+        DistanceMetric::Chebyshev,
+    ];
+    let returns = [
+        ReturnType::Distance,
+        ReturnType::Distance2,
+        ReturnType::Distance2Sub,
+        ReturnType::Distance2Add,
+        ReturnType::Distance2Mul,
+        ReturnType::CellValue,
+    ];
+
+    for &m in &metrics {
+        let w = Worley::new(55).with_distance_metric(m);
+        assert_eq!(w.distance_metric(), m);
+        for iy in -8..8 {
+            for ix in -8..8 {
+                let x = ix as f64 * 0.37 + 0.12;
+                let y = iy as f64 * 0.43 - 0.19;
+                let raw2 = w.evaluate2(x, y);
+                assert!(raw2.f1 >= 0.0 && raw2.f2 >= raw2.f1);
+                assert!(raw2.cell_value >= -1.0 && raw2.cell_value <= 1.0);
+
+                let raw3 = w.evaluate3(x, y, (ix - iy) as f64 * 0.25);
+                assert!(raw3.f1 >= 0.0 && raw3.f2 >= raw3.f1);
+                assert!(raw3.cell_value >= -1.0 && raw3.cell_value <= 1.0);
+            }
+        }
+        for &r in &returns {
+            let wr = w.with_return_type(r);
+            assert_eq!(wr.return_type(), r);
+            let v2 = wr.sample2(1.37, -2.41);
+            let v3 = wr.sample3(1.37, -2.41, 0.83);
+            assert!(v2.is_finite() && v2 >= -1.0 && v2 <= 1.0);
+            assert!(v3.is_finite() && v3 >= -1.0 && v3 <= 1.0);
+        }
+    }
+}
+
+#[test]
+fn fbm_modes_identity_and_bounds() {
+    let simplex = Simplex::new(7);
+
+    // 1-octave standard FBM at frequency 1.0 equals base noise exactly.
+    let fbm1 = Fbm::new(simplex).with_octaves(1).with_frequency(1.0);
+    assert_eq!(fbm1.octaves(), 1);
+    assert_eq!(fbm1.frequency(), 1.0);
+    assert_eq!(fbm1.lacunarity(), 2.0);
+    assert_eq!(fbm1.persistence(), 0.5);
+    assert!(fbm1.is_normalized());
+    assert!((fbm1.sample2(1.4, -2.3) - simplex.sample2(1.4, -2.3)).abs() < 1e-12);
+    assert!((fbm1.sample3(1.4, -2.3, 0.7) - simplex.sample3(1.4, -2.3, 0.7)).abs() < 1e-12);
+
+    // octaves = 0 clamps to 1
+    assert_eq!(Fbm::new(simplex).with_octaves(0).octaves(), 1);
+
+    // Normalized FBM across all modes stays within [-1.0, 1.0]
+    let modes = [
+        FractalMode::Standard,
+        FractalMode::Billow,
+        FractalMode::Ridged,
+    ];
+    for &mode in &modes {
+        let fbm = Fbm::new(Perlin::new(11))
+            .with_octaves(6)
+            .with_frequency(1.5)
+            .with_lacunarity(2.1)
+            .with_persistence(0.55)
+            .with_mode(mode);
+        assert_eq!(fbm.mode(), mode);
+        for iy in -15..15 {
+            for ix in -15..15 {
+                let v2 = fbm.sample2(ix as f64 * 0.25, iy as f64 * 0.25);
+                assert!(v2.is_finite() && v2 >= -1.0 && v2 <= 1.0);
+            }
+        }
+        let v3 = fbm.sample3(0.4, -1.2, 2.7);
+        assert!(v3.is_finite() && v3 >= -1.0 && v3 <= 1.0);
+    }
+
+    // Unnormalized FBM can exceed [-1, 1] and equals sum / 1.0
+    let unnorm = Fbm::new(simplex)
+        .with_octaves(4)
+        .with_persistence(0.5)
+        .with_normalized(false);
+    let norm = Fbm::new(simplex)
+        .with_octaves(4)
+        .with_persistence(0.5)
+        .with_normalized(true);
+    let max_amp = 1.0 + 0.5 + 0.25 + 0.125;
+    assert!((unnorm.sample2(0.7, 1.3) / max_amp - norm.sample2(0.7, 1.3)).abs() < 1e-12);
+}
+
+fn assert_tileable2_exact<N: TileableNoise2>(noise: &N, px: f64, py: f64, check_smooth: bool) {
+    let pts = [
+        (0.0, 0.0),
+        (0.13, 0.47),
+        (1.75, 2.31),
+        (px * 0.5, py * 0.5),
+        (px - 0.01, py - 0.02),
+    ];
+    for &(x, y) in &pts {
+        let base = noise.sample2_tileable(x, y, px, py);
+        assert!(base.is_finite() && base >= -1.0 && base <= 1.0);
+
+        // Positive and negative period shifts must match
+        for &(kx, ky) in &[(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (-2.0, 3.0), (4.0, -1.0)] {
+            let shifted = noise.sample2_tileable(x + kx * px, y + ky * py, px, py);
+            assert!(
+                (base - shifted).abs() < 1e-10,
+                "2D tile mismatch at ({}, {}) shift ({}, {}) period ({}, {}): {} vs {}",
+                x,
+                y,
+                kx,
+                ky,
+                px,
+                py,
+                base,
+                shifted
+            );
+        }
+    }
+
+    if check_smooth {
+        let eps = 1e-4;
+        let left = noise.sample2_tileable(px - eps, py * 0.37, px, py);
+        let right = noise.sample2_tileable(eps, py * 0.37, px, py);
+        assert!(
+            (left - right).abs() < 2e-2,
+            "2D seam discontinuity across x wrap: {} vs {}",
+            left,
+            right
+        );
+
+        let bottom = noise.sample2_tileable(px * 0.61, py - eps, px, py);
+        let top = noise.sample2_tileable(px * 0.61, eps, px, py);
+        assert!(
+            (bottom - top).abs() < 2e-2,
+            "2D seam discontinuity across y wrap: {} vs {}",
+            bottom,
+            top
+        );
+    }
+}
+
+fn assert_tileable3_exact<N: TileableNoise3>(
+    noise: &N,
+    px: f64,
+    py: f64,
+    pz: f64,
+    check_smooth: bool,
+) {
+    let pts = [
+        (0.0, 0.0, 0.0),
+        (0.27, 1.13, 0.89),
+        (px * 0.5, py * 0.5, pz * 0.5),
+        (px - 0.02, py - 0.03, pz - 0.01),
+    ];
+    for &(x, y, z) in &pts {
+        let base = noise.sample3_tileable(x, y, z, px, py, pz);
+        assert!(base.is_finite() && base >= -1.0 && base <= 1.0);
+
+        for &(kx, ky, kz) in &[
+            (1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (1.0, 1.0, 1.0),
+            (-1.0, 2.0, -2.0),
+        ] {
+            let shifted = noise.sample3_tileable(x + kx * px, y + ky * py, z + kz * pz, px, py, pz);
+            assert!(
+                (base - shifted).abs() < 1e-10,
+                "3D tile mismatch at ({}, {}, {}) shift ({}, {}, {}): {} vs {}",
+                x,
+                y,
+                z,
+                kx,
+                ky,
+                kz,
+                base,
+                shifted
+            );
+        }
+    }
+
+    if check_smooth {
+        let eps = 1e-4;
+        let a = noise.sample3_tileable(px - eps, py * 0.4, pz * 0.6, px, py, pz);
+        let b = noise.sample3_tileable(eps, py * 0.4, pz * 0.6, px, py, pz);
+        assert!((a - b).abs() < 2e-2, "3D seam discontinuity across x wrap: {} vs {}", a, b);
+
+        let c = noise.sample3_tileable(px * 0.3, py * 0.7, pz - eps, px, py, pz);
+        let d = noise.sample3_tileable(px * 0.3, py * 0.7, eps, px, py, pz);
+        assert!((c - d).abs() < 2e-2, "3D seam discontinuity across z wrap: {} vs {}", c, d);
+    }
+}
+
+#[test]
+fn seamless_tileable_2d_all_generators() {
+    let perlin = Perlin::new(101);
+    assert_tileable2_exact(&perlin, 4.0, 4.0, true);
+    assert_tileable2_exact(&perlin, 6.0, 3.0, true);
+    assert_tileable2_exact(&perlin, 3.5, 5.25, true);
+
+    let simplex = Simplex::new(202);
+    assert_tileable2_exact(&simplex, 4.0, 4.0, true);
+    assert_tileable2_exact(&simplex, 3.5, 7.25, true);
+
+    let worley_f1 = Worley::new(303);
+    assert_tileable2_exact(&worley_f1, 4.0, 4.0, true);
+    assert_tileable2_exact(&worley_f1, 1.0, 1.0, true);
+    assert_tileable2_exact(&worley_f1, 3.5, 4.5, true);
+
+    let worley_cracks = Worley::new(304)
+        .with_distance_metric(DistanceMetric::Manhattan)
+        .with_return_type(ReturnType::Distance2Sub);
+    assert_tileable2_exact(&worley_cracks, 5.0, 3.0, true);
+
+    let worley_cell = Worley::new(305).with_return_type(ReturnType::CellValue);
+    assert_tileable2_exact(&worley_cell, 4.0, 4.0, false);
+
+    // FBM over Perlin, Simplex, Worley
+    let fbm_perlin = Fbm::new(perlin).with_octaves(5).with_lacunarity(2.0);
+    assert_tileable2_exact(&fbm_perlin, 4.0, 4.0, true);
+    assert_tileable2_exact(&fbm_perlin.with_frequency(4.0), 1.0, 1.0, true);
+
+    let fbm_simplex = Fbm::new(simplex)
+        .with_octaves(4)
+        .with_lacunarity(2.15)
+        .with_mode(FractalMode::Ridged);
+    assert_tileable2_exact(&fbm_simplex, 5.0, 5.0, true);
+
+    let fbm_worley = Fbm::new(worley_f1)
+        .with_octaves(3)
+        .with_mode(FractalMode::Billow);
+    assert_tileable2_exact(&fbm_worley, 4.0, 6.0, true);
+}
+
+#[test]
+fn seamless_tileable_3d_all_generators() {
+    let perlin = Perlin::new(401);
+    assert_tileable3_exact(&perlin, 4.0, 4.0, 4.0, true);
+    assert_tileable3_exact(&perlin, 3.5, 4.0, 5.5, true);
+
+    let simplex = Simplex::new(402);
+    assert_tileable3_exact(&simplex, 4.0, 4.0, 4.0, true);
+    assert_tileable3_exact(&simplex, 3.25, 5.0, 4.75, true);
+
+    let worley = Worley::new(403).with_return_type(ReturnType::Distance2Sub);
+    assert_tileable3_exact(&worley, 3.0, 4.0, 2.0, true);
+    assert_tileable3_exact(&worley, 1.0, 1.0, 1.0, true);
+
+    let fbm_perlin = Fbm::new(perlin).with_octaves(4);
+    assert_tileable3_exact(&fbm_perlin, 4.0, 4.0, 4.0, true);
+
+    let fbm_simplex = Fbm::new(simplex)
+        .with_octaves(3)
+        .with_mode(FractalMode::Billow);
+    assert_tileable3_exact(&fbm_simplex, 4.0, 4.0, 4.0, true);
+}
+
+#[test]
+fn tileable_adapters_blend_helpers_and_grids() {
+    let t2 = Tileable2::new(Fbm::new(Simplex::new(7)), 4.0, 6.0);
+    assert_eq!(t2.period(), (4.0, 6.0));
+    assert!((t2.sample2(0.5, 1.5) - t2.sample2(4.5, 7.5)).abs() < 1e-12);
+    assert!((t2.sample2_01(0.5, 1.5) - t2.sample2_01(4.5, 7.5)).abs() < 1e-12);
+
+    let t3 = Tileable3::new(Perlin::new(9), 4.0, 4.0, 4.0);
+    assert_eq!(t3.period(), (4.0, 4.0, 4.0));
+    assert!((t3.sample3(0.3, 1.2, 2.7) - t3.sample3(4.3, 5.2, 6.7)).abs() < 1e-12);
+    assert!((t3.sample3_f32(0.3, 1.2, 2.7) - t3.sample3_f32(4.3, 5.2, 6.7)).abs() < 1e-6);
+
+    // Direct blend_tileable2 / blend_tileable3 helpers
+    let p = Perlin::new(15);
+    let b2_a = blend_tileable2(&p, 0.7, 1.3, 4.0, 4.0);
+    let b2_b = blend_tileable2(&p, 4.7, 5.3, 4.0, 4.0);
+    assert!((b2_a - b2_b).abs() < 1e-12);
+    let b3_a = blend_tileable3(&p, 0.7, 1.3, 2.1, 4.0, 4.0, 4.0);
+    let b3_b = blend_tileable3(&p, 4.7, 5.3, 6.1, 4.0, 4.0, 4.0);
+    assert!((b3_a - b3_b).abs() < 1e-12);
+
+    // Reference forwarding (&T)
+    let p_ref = &p;
+    assert_eq!(p_ref.sample2(0.5, 0.5), p.sample2(0.5, 0.5));
+    assert_eq!(p_ref.sample3(0.5, 0.5, 0.5), p.sample3(0.5, 0.5, 0.5));
+    assert_eq!(
+        p_ref.sample2_tileable(0.5, 0.5, 4.0, 4.0),
+        p.sample2_tileable(0.5, 0.5, 4.0, 4.0)
+    );
+    assert_eq!(
+        p_ref.sample3_tileable(0.5, 0.5, 0.5, 4.0, 4.0, 4.0),
+        p.sample3_tileable(0.5, 0.5, 0.5, 4.0, 4.0, 4.0)
+    );
+
+    // Grids
+    let g2 = grid2(&p, 16, 12, 0.1, 0.1);
+    assert_eq!(g2.len(), 192);
+    assert!((g2[3 * 16 + 5] - p.sample2(0.5, 0.3)).abs() < 1e-12);
+
+    let tg2 = grid2_tileable(&t2, 32, 32, 4.0, 4.0);
+    assert_eq!(tg2.len(), 1024);
+    assert!(grid2_tileable(&t2, 0, 10, 4.0, 4.0).is_empty());
+
+    let g3 = grid3(&p, 4, 4, 4, 0.25, 0.25, 0.25);
+    assert_eq!(g3.len(), 64);
+    let tg3 = grid3_tileable(&t3, 4, 4, 4, 4.0, 4.0, 4.0);
+    assert_eq!(tg3.len(), 64);
+    assert!(grid3_tileable(&t3, 4, 0, 4, 4.0, 4.0, 4.0).is_empty());
+}
+
+#[test]
+fn stress_bounds_across_multiple_seeds() {
+    for seed in [0u32, 1, 42, 9999, 0xDEAD_BEEF] {
+        let s = Simplex::new(seed);
+        let p = Perlin::new(seed);
+        for i in 0..20_000 {
+            let x = i as f64 * 0.173205 - 500.0;
+            let y = i as f64 * 0.223606 + 314.15;
+            let z = i as f64 * 0.264575 - 141.42;
+            let w = i as f64 * 0.316227 + 271.82;
+
+            let s2 = s.sample2(x, y);
+            let s3 = s.sample3(x, y, z);
+            let s4 = s.sample4(x, y, z, w);
+            let p2 = p.sample2(x, y);
+            let p3 = p.sample3(x, y, z);
+
+            assert!(s2 >= -1.0 && s2 <= 1.0, "s2 out of bounds: {}", s2);
+            assert!(s3 >= -1.0 && s3 <= 1.0, "s3 out of bounds: {}", s3);
+            assert!(s4 >= -1.0 && s4 <= 1.0, "s4 out of bounds: {}", s4);
+            assert!(p2 >= -1.0 && p2 <= 1.0, "p2 out of bounds: {}", p2);
+            assert!(p3 >= -1.0 && p3 <= 1.0, "p3 out of bounds: {}", p3);
+        }
+    }
+}

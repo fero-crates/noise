@@ -1,0 +1,217 @@
+//! 2D and 3D improved Perlin gradient noise with native periodic lattice tiling.
+
+use std::f64::consts::SQRT_2;
+
+use crate::{
+    Noise2, Noise3, Seedable, TileableNoise2, TileableNoise3,
+    hash::{fade, grad2_dot, grad3_dot, hash2, hash3, lattice_period, lerp, wrap_i32},
+};
+
+/// Improved 2D and 3D Perlin gradient noise generator.
+///
+/// Uses Ken Perlin's quintic interpolation polynomial (`6t^5 - 15t^4 + 10t^3`) for
+/// `C2`-continuous derivatives, isotropic unit-circle 2D gradients, and 12 cube-edge
+/// 3D gradients. Outputs lie in `[-1.0, 1.0]`.
+///
+/// Tileable sampling wraps integer lattice coordinates natively modulo the period,
+/// producing exact seamless tiles with zero blending artifacts.
+///
+/// # Examples
+///
+/// ```
+/// use noise::{Noise2, Perlin, TileableNoise2};
+///
+/// let perlin = Perlin::new(42);
+/// let v = perlin.sample2(1.5, 2.25);
+/// assert!(v >= -1.0 && v <= 1.0);
+///
+/// let a = perlin.sample2_tileable(0.4, 1.7, 4.0, 4.0);
+/// let b = perlin.sample2_tileable(4.4, 5.7, 4.0, 4.0);
+/// assert!((a - b).abs() < 1e-12);
+/// ```
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Perlin {
+    seed: u32,
+}
+
+impl Perlin {
+    /// Creates a new Perlin noise generator with the given `seed`.
+    #[inline]
+    pub const fn new(seed: u32) -> Perlin {
+        Perlin { seed }
+    }
+
+    #[inline]
+    fn sample2_lattice(&self, x0: i32, y0: i32, x1: i32, y1: i32, fx: f64, fy: f64) -> f64 {
+        let u = fade(fx);
+        let v = fade(fy);
+
+        let n00 = grad2_dot(hash2(self.seed, x0, y0), fx, fy);
+        let n10 = grad2_dot(hash2(self.seed, x1, y0), fx - 1.0, fy);
+        let n01 = grad2_dot(hash2(self.seed, x0, y1), fx, fy - 1.0);
+        let n11 = grad2_dot(hash2(self.seed, x1, y1), fx - 1.0, fy - 1.0);
+
+        let nx0 = lerp(n00, n10, u);
+        let nx1 = lerp(n01, n11, u);
+        lerp(nx0, nx1, v) * SQRT_2
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn sample3_lattice(
+        &self,
+        x0: i32,
+        y0: i32,
+        z0: i32,
+        x1: i32,
+        y1: i32,
+        z1: i32,
+        fx: f64,
+        fy: f64,
+        fz: f64,
+    ) -> f64 {
+        let u = fade(fx);
+        let v = fade(fy);
+        let w = fade(fz);
+
+        let n000 = grad3_dot(hash3(self.seed, x0, y0, z0), fx, fy, fz);
+        let n100 = grad3_dot(hash3(self.seed, x1, y0, z0), fx - 1.0, fy, fz);
+        let n010 = grad3_dot(hash3(self.seed, x0, y1, z0), fx, fy - 1.0, fz);
+        let n110 = grad3_dot(hash3(self.seed, x1, y1, z0), fx - 1.0, fy - 1.0, fz);
+        let n001 = grad3_dot(hash3(self.seed, x0, y0, z1), fx, fy, fz - 1.0);
+        let n101 = grad3_dot(hash3(self.seed, x1, y0, z1), fx - 1.0, fy, fz - 1.0);
+        let n011 = grad3_dot(hash3(self.seed, x0, y1, z1), fx, fy - 1.0, fz - 1.0);
+        let n111 = grad3_dot(hash3(self.seed, x1, y1, z1), fx - 1.0, fy - 1.0, fz - 1.0);
+
+        let nx00 = lerp(n000, n100, u);
+        let nx10 = lerp(n010, n110, u);
+        let nx01 = lerp(n001, n101, u);
+        let nx11 = lerp(n011, n111, u);
+
+        let nxy0 = lerp(nx00, nx10, v);
+        let nxy1 = lerp(nx01, nx11, v);
+
+        lerp(nxy0, nxy1, w)
+    }
+}
+
+impl Default for Perlin {
+    #[inline]
+    fn default() -> Perlin {
+        Perlin::new(0)
+    }
+}
+
+impl Seedable for Perlin {
+    #[inline]
+    fn seed(&self) -> u32 {
+        self.seed
+    }
+
+    #[inline]
+    fn with_seed(self, seed: u32) -> Perlin {
+        Perlin { seed }
+    }
+}
+
+impl Noise2 for Perlin {
+    #[inline]
+    fn sample2(&self, x: f64, y: f64) -> f64 {
+        let xf = x.floor();
+        let yf = y.floor();
+        let x0 = xf as i32;
+        let y0 = yf as i32;
+        let fx = x - xf;
+        let fy = y - yf;
+        self.sample2_lattice(x0, y0, x0.wrapping_add(1), y0.wrapping_add(1), fx, fy)
+    }
+}
+
+impl Noise3 for Perlin {
+    #[inline]
+    fn sample3(&self, x: f64, y: f64, z: f64) -> f64 {
+        let xf = x.floor();
+        let yf = y.floor();
+        let zf = z.floor();
+        let x0 = xf as i32;
+        let y0 = yf as i32;
+        let z0 = zf as i32;
+        let fx = x - xf;
+        let fy = y - yf;
+        let fz = z - zf;
+        self.sample3_lattice(
+            x0,
+            y0,
+            z0,
+            x0.wrapping_add(1),
+            y0.wrapping_add(1),
+            z0.wrapping_add(1),
+            fx,
+            fy,
+            fz,
+        )
+    }
+}
+
+impl TileableNoise2 for Perlin {
+    #[inline]
+    fn sample2_tileable(&self, x: f64, y: f64, period_x: f64, period_y: f64) -> f64 {
+        let (px, sx) = lattice_period(period_x);
+        let (py, sy) = lattice_period(period_y);
+        let x = x * sx;
+        let y = y * sy;
+
+        let xf = x.floor();
+        let yf = y.floor();
+        let x0_raw = xf as i32;
+        let y0_raw = yf as i32;
+        let fx = x - xf;
+        let fy = y - yf;
+
+        let x0 = wrap_i32(x0_raw, px);
+        let y0 = wrap_i32(y0_raw, py);
+        let x1 = wrap_i32(x0_raw.wrapping_add(1), px);
+        let y1 = wrap_i32(y0_raw.wrapping_add(1), py);
+
+        self.sample2_lattice(x0, y0, x1, y1, fx, fy)
+    }
+}
+
+impl TileableNoise3 for Perlin {
+    #[inline]
+    fn sample3_tileable(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> f64 {
+        let (px, sx) = lattice_period(period_x);
+        let (py, sy) = lattice_period(period_y);
+        let (pz, sz) = lattice_period(period_z);
+        let x = x * sx;
+        let y = y * sy;
+        let z = z * sz;
+
+        let xf = x.floor();
+        let yf = y.floor();
+        let zf = z.floor();
+        let x0_raw = xf as i32;
+        let y0_raw = yf as i32;
+        let z0_raw = zf as i32;
+        let fx = x - xf;
+        let fy = y - yf;
+        let fz = z - zf;
+
+        let x0 = wrap_i32(x0_raw, px);
+        let y0 = wrap_i32(y0_raw, py);
+        let z0 = wrap_i32(z0_raw, pz);
+        let x1 = wrap_i32(x0_raw.wrapping_add(1), px);
+        let y1 = wrap_i32(y0_raw.wrapping_add(1), py);
+        let z1 = wrap_i32(z0_raw.wrapping_add(1), pz);
+
+        self.sample3_lattice(x0, y0, z0, x1, y1, z1, fx, fy, fz)
+    }
+}

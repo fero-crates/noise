@@ -1,0 +1,340 @@
+//! Pure-Fero procedural noise library: 2D/3D Simplex, Perlin, Worley (cellular),
+//! FBM fractal layering, and seamless tileable modes.
+//!
+//! All noise generators are zero-dependency, deterministic from a `u32` seed,
+//! 100% safe Fero (`0` `unsafe`), and produce normalized outputs in `[-1.0, 1.0]`.
+//!
+//! # Examples
+//!
+//! ```
+//! use noise::{Fbm, Noise2, Perlin, Simplex, Tileable2, TileableNoise2, Worley};
+//!
+//! let perlin = Perlin::new(42);
+//! let simplex = Simplex::new(42);
+//! let worley = Worley::new(42);
+//!
+//! let fbm = Fbm::new(simplex).with_octaves(5).with_persistence(0.5);
+//! let v = fbm.sample2(1.5, -2.25);
+//! assert!(v >= -1.0 && v <= 1.0);
+//!
+//! // Seamless tileable sampling
+//! let a = fbm.sample2_tileable(0.3, 1.1, 4.0, 4.0);
+//! let b = fbm.sample2_tileable(4.3, 5.1, 4.0, 4.0);
+//! assert!((a - b).abs() < 1e-12);
+//!
+//! // Or wrap any tileable generator as a standard Noise2
+//! let tiled_perlin = Tileable2::new(perlin, 8.0, 8.0);
+//! assert!((tiled_perlin.sample2(1.0, 2.0) - tiled_perlin.sample2(9.0, 10.0)).abs() < 1e-12);
+//! assert!(worley.sample2(0.5, 0.5) >= -1.0);
+//! ```
+
+#![deny(missing_docs)]
+
+mod fbm;
+mod hash;
+mod perlin;
+mod simplex;
+mod tileable;
+mod worley;
+
+pub use fbm::{Fbm, FractalMode};
+use hash::{assert_positive_period2, assert_positive_period3, clamp};
+pub use perlin::Perlin;
+pub use simplex::Simplex;
+pub use tileable::{Tileable2, Tileable3, blend_tileable2, blend_tileable3};
+pub use worley::{DistanceMetric, ReturnType, Worley, WorleySample};
+
+/// Trait implemented by deterministic noise generators seeded by a `u32`.
+pub trait Seedable: Sized {
+    /// Returns the current seed.
+    fn seed(&self) -> u32;
+
+    /// Returns a copy of this generator configured with `seed`.
+    fn with_seed(self, seed: u32) -> Self;
+}
+
+/// 2-dimensional procedural noise generator returning values in `[-1.0, 1.0]`.
+pub trait Noise2 {
+    /// Evaluates 2D noise at `(x, y)` in `[-1.0, 1.0]`.
+    fn sample2(&self, x: f64, y: f64) -> f64;
+
+    /// Evaluates 2D noise at `f32` coordinates `(x, y)` in `[-1.0, 1.0]`.
+    #[inline]
+    fn sample2_f32(&self, x: f32, y: f32) -> f32 {
+        self.sample2(x as f64, y as f64) as f32
+    }
+
+    /// Evaluates 2D noise remapped from `[-1.0, 1.0]` into `[0.0, 1.0]`.
+    #[inline]
+    fn sample2_01(&self, x: f64, y: f64) -> f64 {
+        clamp(self.sample2(x, y) * 0.5 + 0.5, 0.0, 1.0)
+    }
+}
+
+/// 3-dimensional procedural noise generator returning values in `[-1.0, 1.0]`.
+pub trait Noise3 {
+    /// Evaluates 3D noise at `(x, y, z)` in `[-1.0, 1.0]`.
+    fn sample3(&self, x: f64, y: f64, z: f64) -> f64;
+
+    /// Evaluates 3D noise at `f32` coordinates `(x, y, z)` in `[-1.0, 1.0]`.
+    #[inline]
+    fn sample3_f32(&self, x: f32, y: f32, z: f32) -> f32 {
+        self.sample3(x as f64, y as f64, z as f64) as f32
+    }
+
+    /// Evaluates 3D noise remapped from `[-1.0, 1.0]` into `[0.0, 1.0]`.
+    #[inline]
+    fn sample3_01(&self, x: f64, y: f64, z: f64) -> f64 {
+        clamp(self.sample3(x, y, z) * 0.5 + 0.5, 0.0, 1.0)
+    }
+}
+
+/// 2-dimensional procedural noise generator supporting seamless periodic tiling.
+pub trait TileableNoise2 {
+    /// Evaluates seamlessly tileable 2D noise at `(x, y)` repeating every `(period_x, period_y)`.
+    ///
+    /// For any integer offsets `kx, ky`:
+    /// `sample2_tileable(x + kx * period_x, y + ky * period_y, period_x, period_y)` equals
+    /// `sample2_tileable(x, y, period_x, period_y)`.
+    ///
+    /// # Panics
+    /// Panics if `period_x` or `period_y` is not finite and strictly positive.
+    fn sample2_tileable(&self, x: f64, y: f64, period_x: f64, period_y: f64) -> f64;
+
+    /// Evaluates seamlessly tileable 2D noise at `f32` coordinates.
+    #[inline]
+    fn sample2_tileable_f32(&self, x: f32, y: f32, period_x: f32, period_y: f32) -> f32 {
+        self.sample2_tileable(x as f64, y as f64, period_x as f64, period_y as f64) as f32
+    }
+
+    /// Evaluates seamlessly tileable 2D noise remapped into `[0.0, 1.0]`.
+    #[inline]
+    fn sample2_tileable_01(&self, x: f64, y: f64, period_x: f64, period_y: f64) -> f64 {
+        clamp(
+            self.sample2_tileable(x, y, period_x, period_y) * 0.5 + 0.5,
+            0.0,
+            1.0,
+        )
+    }
+}
+
+/// 3-dimensional procedural noise generator supporting seamless periodic tiling.
+pub trait TileableNoise3 {
+    /// Evaluates seamlessly tileable 3D noise at `(x, y, z)` repeating every
+    /// `(period_x, period_y, period_z)`.
+    ///
+    /// # Panics
+    /// Panics if any period is not finite and strictly positive.
+    fn sample3_tileable(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> f64;
+
+    /// Evaluates seamlessly tileable 3D noise at `f32` coordinates.
+    #[inline]
+    fn sample3_tileable_f32(
+        &self,
+        x: f32,
+        y: f32,
+        z: f32,
+        period_x: f32,
+        period_y: f32,
+        period_z: f32,
+    ) -> f32 {
+        self.sample3_tileable(
+            x as f64,
+            y as f64,
+            z as f64,
+            period_x as f64,
+            period_y as f64,
+            period_z as f64,
+        ) as f32
+    }
+
+    /// Evaluates seamlessly tileable 3D noise remapped into `[0.0, 1.0]`.
+    #[inline]
+    fn sample3_tileable_01(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> f64 {
+        clamp(
+            self.sample3_tileable(x, y, z, period_x, period_y, period_z) * 0.5 + 0.5,
+            0.0,
+            1.0,
+        )
+    }
+}
+
+impl<T: Noise2 + ?Sized> Noise2 for &T {
+    #[inline]
+    fn sample2(&self, x: f64, y: f64) -> f64 {
+        (**self).sample2(x, y)
+    }
+}
+
+impl<T: Noise3 + ?Sized> Noise3 for &T {
+    #[inline]
+    fn sample3(&self, x: f64, y: f64, z: f64) -> f64 {
+        (**self).sample3(x, y, z)
+    }
+}
+
+impl<T: TileableNoise2 + ?Sized> TileableNoise2 for &T {
+    #[inline]
+    fn sample2_tileable(&self, x: f64, y: f64, period_x: f64, period_y: f64) -> f64 {
+        (**self).sample2_tileable(x, y, period_x, period_y)
+    }
+}
+
+impl<T: TileableNoise3 + ?Sized> TileableNoise3 for &T {
+    #[inline]
+    fn sample3_tileable(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> f64 {
+        (**self).sample3_tileable(x, y, z, period_x, period_y, period_z)
+    }
+}
+
+/// Samples a `width * height` row-major 2D grid using `noise`.
+///
+/// Sample `(ix, iy)` is evaluated at `(ix as f64 * scale_x, iy as f64 * scale_y)`.
+pub fn grid2<N: Noise2 + ?Sized>(
+    noise: &N,
+    width: usize,
+    height: usize,
+    scale_x: f64,
+    scale_y: f64,
+) -> Vec<f64> {
+    let mut out = Vec::with_capacity(width * height);
+    let mut y = 0usize;
+    while y < height {
+        let fy = y as f64 * scale_y;
+        let mut x = 0usize;
+        while x < width {
+            out.push(noise.sample2(x as f64 * scale_x, fy));
+            x += 1;
+        }
+        y += 1;
+    }
+    out
+}
+
+/// Samples a seamlessly tileable `width * height` row-major 2D grid using `noise`.
+///
+/// Sample `(ix, iy)` is evaluated at `(ix / width * period_x, iy / height * period_y)`
+/// with tile periods `(period_x, period_y)` so the left/right and top/bottom borders
+/// wrap seamlessly.
+pub fn grid2_tileable<N: TileableNoise2 + ?Sized>(
+    noise: &N,
+    width: usize,
+    height: usize,
+    period_x: f64,
+    period_y: f64,
+) -> Vec<f64> {
+    assert_positive_period2(period_x, period_y);
+    let mut out = Vec::with_capacity(width * height);
+    if width == 0 || height == 0 {
+        return out;
+    }
+    let inv_w = period_x / width as f64;
+    let inv_h = period_y / height as f64;
+    let mut y = 0usize;
+    while y < height {
+        let fy = y as f64 * inv_h;
+        let mut x = 0usize;
+        while x < width {
+            out.push(noise.sample2_tileable(x as f64 * inv_w, fy, period_x, period_y));
+            x += 1;
+        }
+        y += 1;
+    }
+    out
+}
+
+/// Samples a `width * height * depth` 3D volume (`z * height * width + y * width + x`).
+pub fn grid3<N: Noise3 + ?Sized>(
+    noise: &N,
+    width: usize,
+    height: usize,
+    depth: usize,
+    scale_x: f64,
+    scale_y: f64,
+    scale_z: f64,
+) -> Vec<f64> {
+    let mut out = Vec::with_capacity(width * height * depth);
+    let mut z = 0usize;
+    while z < depth {
+        let fz = z as f64 * scale_z;
+        let mut y = 0usize;
+        while y < height {
+            let fy = y as f64 * scale_y;
+            let mut x = 0usize;
+            while x < width {
+                out.push(noise.sample3(x as f64 * scale_x, fy, fz));
+                x += 1;
+            }
+            y += 1;
+        }
+        z += 1;
+    }
+    out
+}
+
+/// Samples a seamlessly tileable `width * height * depth` 3D volume.
+pub fn grid3_tileable<N: TileableNoise3 + ?Sized>(
+    noise: &N,
+    width: usize,
+    height: usize,
+    depth: usize,
+    period_x: f64,
+    period_y: f64,
+    period_z: f64,
+) -> Vec<f64> {
+    assert_positive_period3(period_x, period_y, period_z);
+    let mut out = Vec::with_capacity(width * height * depth);
+    if width == 0 || height == 0 || depth == 0 {
+        return out;
+    }
+    let inv_w = period_x / width as f64;
+    let inv_h = period_y / height as f64;
+    let inv_d = period_z / depth as f64;
+    let mut z = 0usize;
+    while z < depth {
+        let fz = z as f64 * inv_d;
+        let mut y = 0usize;
+        while y < height {
+            let fy = y as f64 * inv_h;
+            let mut x = 0usize;
+            while x < width {
+                out.push(noise.sample3_tileable(
+                    x as f64 * inv_w,
+                    fy,
+                    fz,
+                    period_x,
+                    period_y,
+                    period_z,
+                ));
+                x += 1;
+            }
+            y += 1;
+        }
+        z += 1;
+    }
+    out
+}

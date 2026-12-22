@@ -1,0 +1,227 @@
+//! Internal hashing, gradient tables, and math helpers.
+
+/// Finalizes a 32-bit hash state with full-bit avalanche mixing.
+#[inline]
+pub(crate) fn mix32(mut h: u32) -> u32 {
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7FEB_352D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846C_A68B);
+    h ^ (h >> 16)
+}
+
+/// Deterministic 2D integer lattice coordinate hash.
+#[inline]
+pub(crate) fn hash2(seed: u32, x: i32, y: i32) -> u32 {
+    let mut h = seed.wrapping_add((x as u32).wrapping_mul(0x9E37_79B1));
+    h = (h ^ (h >> 16)).wrapping_mul(0x7FEB_352D);
+    h ^= (y as u32).wrapping_mul(0x85EB_CA77);
+    h = (h ^ (h >> 15)).wrapping_mul(0x846C_A68B);
+    h ^ (h >> 16)
+}
+
+/// Deterministic 3D integer lattice coordinate hash.
+#[inline]
+pub(crate) fn hash3(seed: u32, x: i32, y: i32, z: i32) -> u32 {
+    let mut h = seed.wrapping_add((x as u32).wrapping_mul(0x9E37_79B1));
+    h = (h ^ (h >> 16)).wrapping_mul(0x7FEB_352D);
+    h ^= (y as u32).wrapping_mul(0x85EB_CA77);
+    h = (h ^ (h >> 15)).wrapping_mul(0x846C_A68B);
+    h ^= (z as u32).wrapping_mul(0xC2B2_AE3D);
+    h = (h ^ (h >> 16)).wrapping_mul(0x7FEB_352D);
+    h ^ (h >> 15)
+}
+
+/// Deterministic 4D integer lattice coordinate hash.
+#[inline]
+pub(crate) fn hash4(seed: u32, x: i32, y: i32, z: i32, w: i32) -> u32 {
+    let mut h = seed.wrapping_add((x as u32).wrapping_mul(0x9E37_79B1));
+    h = (h ^ (h >> 16)).wrapping_mul(0x7FEB_352D);
+    h ^= (y as u32).wrapping_mul(0x85EB_CA77);
+    h = (h ^ (h >> 15)).wrapping_mul(0x846C_A68B);
+    h ^= (z as u32).wrapping_mul(0xC2B2_AE3D);
+    h = (h ^ (h >> 16)).wrapping_mul(0x7FEB_352D);
+    h ^= (w as u32).wrapping_mul(0x27D4_EB2F);
+    h = (h ^ (h >> 15)).wrapping_mul(0x846C_A68B);
+    h ^ (h >> 16)
+}
+
+/// Maps a 32-bit hash uniformly into `[-1.0, 1.0)`.
+#[inline]
+pub(crate) fn hash_to_signed_f64(h: u32) -> f64 {
+    (h as f64) * (2.0 / 4294967296.0) - 1.0
+}
+
+/// Improved Perlin quintic fade curve: `6t^5 - 15t^4 + 10t^3`.
+#[inline]
+pub(crate) fn fade(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Linearly interpolates between `a` and `b` by `t`.
+#[inline]
+pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + t * (b - a)
+}
+
+/// Clamps `x` into `[min, max]`.
+#[inline]
+pub(crate) fn clamp(x: f64, min: f64, max: f64) -> f64 {
+    if x < min {
+        min
+    } else if x > max {
+        max
+    } else {
+        x
+    }
+}
+
+/// Euclidean integer modulo: returns a value in `0..period` for any `period > 0`.
+#[inline]
+pub(crate) fn wrap_i32(v: i32, period: i32) -> i32 {
+    let r = v % period;
+    if r < 0 { r + period } else { r }
+}
+
+/// Euclidean floating-point modulo: returns a value in `[0.0, period)` for `period > 0.0`.
+#[inline]
+pub(crate) fn wrap_f64(v: f64, period: f64) -> f64 {
+    let r = v - (v / period).floor() * period;
+    if r < 0.0 || r >= period { 0.0 } else { r }
+}
+
+/// Computes an integer lattice period and coordinate scale factor for a positive period.
+///
+/// When `period` is already an integer (within `1e-12`), the returned scale is `1.0` so
+/// sampling coordinates are untouched.
+#[inline]
+pub(crate) fn lattice_period(period: f64) -> (i32, f64) {
+    assert!(
+        period > 0.0 && period.is_finite(),
+        "tileable period must be finite and positive"
+    );
+    let rounded = clamp(period.round(), 1.0, 1_073_741_824.0);
+    let int_period = rounded as i32;
+    let scale = if (rounded - period).abs() <= 1e-12 {
+        1.0
+    } else {
+        rounded / period
+    };
+    (int_period, scale)
+}
+
+/// Validates that 2D tileable periods are finite and strictly positive.
+#[inline]
+pub(crate) fn assert_positive_period2(period_x: f64, period_y: f64) {
+    assert!(
+        period_x > 0.0 && period_x.is_finite() && period_y > 0.0 && period_y.is_finite(),
+        "tileable periods must be finite and positive"
+    );
+}
+
+/// Validates that 3D tileable periods are finite and strictly positive.
+#[inline]
+pub(crate) fn assert_positive_period3(period_x: f64, period_y: f64, period_z: f64) {
+    assert!(
+        period_x > 0.0
+            && period_x.is_finite()
+            && period_y > 0.0
+            && period_y.is_finite()
+            && period_z > 0.0
+            && period_z.is_finite(),
+        "tileable periods must be finite and positive"
+    );
+}
+
+/// 16 evenly spaced unit-length 2D gradients on the unit circle.
+const GRAD2: [[f64; 2]; 16] = [
+    [1.0, 0.0],
+    [0.9238795325112867, 0.3826834323650898],
+    [0.7071067811865476, 0.7071067811865476],
+    [0.3826834323650898, 0.9238795323650898],
+    [0.0, 1.0],
+    [-0.3826834323650898, 0.9238795323650898],
+    [-0.7071067811865476, 0.7071067811865476],
+    [-0.9238795325112867, 0.3826834323650898],
+    [-1.0, 0.0],
+    [-0.9238795325112867, -0.3826834323650898],
+    [-0.7071067811865476, -0.7071067811865476],
+    [-0.3826834323650898, -0.9238795323650898],
+    [0.0, -1.0],
+    [0.3826834323650898, -0.9238795323650898],
+    [0.7071067811865476, -0.7071067811865476],
+    [0.9238795325112867, -0.3826834323650898],
+];
+
+/// Computes the dot product of a hashed 2D unit gradient with `(dx, dy)`.
+#[inline]
+pub(crate) fn grad2_dot(hash: u32, dx: f64, dy: f64) -> f64 {
+    let g = GRAD2[(hash & 15) as usize];
+    g[0] * dx + g[1] * dy
+}
+
+/// 12 standard 3D cube-edge gradients (all length `sqrt(2)`).
+const GRAD3: [[f64; 3]; 12] = [
+    [1.0, 1.0, 0.0],
+    [-1.0, 1.0, 0.0],
+    [1.0, -1.0, 0.0],
+    [-1.0, -1.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [-1.0, 0.0, 1.0],
+    [1.0, 0.0, -1.0],
+    [-1.0, 0.0, -1.0],
+    [0.0, 1.0, 1.0],
+    [0.0, -1.0, 1.0],
+    [0.0, 1.0, -1.0],
+    [0.0, -1.0, -1.0],
+];
+
+/// Computes the dot product of a hashed 3D gradient with `(dx, dy, dz)`.
+#[inline]
+pub(crate) fn grad3_dot(hash: u32, dx: f64, dy: f64, dz: f64) -> f64 {
+    let g = GRAD3[(hash % 12) as usize];
+    g[0] * dx + g[1] * dy + g[2] * dz
+}
+
+/// 32 standard 4D Simplex gradients (all length `sqrt(3)`).
+const GRAD4: [[f64; 4]; 32] = [
+    [0.0, 1.0, 1.0, 1.0],
+    [0.0, 1.0, 1.0, -1.0],
+    [0.0, 1.0, -1.0, 1.0],
+    [0.0, 1.0, -1.0, -1.0],
+    [0.0, -1.0, 1.0, 1.0],
+    [0.0, -1.0, 1.0, -1.0],
+    [0.0, -1.0, -1.0, 1.0],
+    [0.0, -1.0, -1.0, -1.0],
+    [1.0, 0.0, 1.0, 1.0],
+    [1.0, 0.0, 1.0, -1.0],
+    [1.0, 0.0, -1.0, 1.0],
+    [1.0, 0.0, -1.0, -1.0],
+    [-1.0, 0.0, 1.0, 1.0],
+    [-1.0, 0.0, 1.0, -1.0],
+    [-1.0, 0.0, -1.0, 1.0],
+    [-1.0, 0.0, -1.0, -1.0],
+    [1.0, 1.0, 0.0, 1.0],
+    [1.0, 1.0, 0.0, -1.0],
+    [1.0, -1.0, 0.0, 1.0],
+    [1.0, -1.0, 0.0, -1.0],
+    [-1.0, 1.0, 0.0, 1.0],
+    [-1.0, 1.0, 0.0, -1.0],
+    [-1.0, -1.0, 0.0, 1.0],
+    [-1.0, -1.0, 0.0, -1.0],
+    [1.0, 1.0, 1.0, 0.0],
+    [1.0, 1.0, -1.0, 0.0],
+    [1.0, -1.0, 1.0, 0.0],
+    [1.0, -1.0, -1.0, 0.0],
+    [-1.0, 1.0, 1.0, 0.0],
+    [-1.0, 1.0, -1.0, 0.0],
+    [-1.0, -1.0, 1.0, 0.0],
+    [-1.0, -1.0, -1.0, 0.0],
+];
+
+/// Computes the dot product of a hashed 4D gradient with `(dx, dy, dz, dw)`.
+#[inline]
+pub(crate) fn grad4_dot(hash: u32, dx: f64, dy: f64, dz: f64, dw: f64) -> f64 {
+    let g = GRAD4[(hash & 31) as usize];
+    g[0] * dx + g[1] * dy + g[2] * dz + g[3] * dw
+}
