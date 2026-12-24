@@ -7,7 +7,7 @@ use crate::{
     hash::{
         assert_positive_period2, grad2_dot, grad3_dot, grad4_dot, hash2, hash3, hash4, wrap_f64,
     },
-    tileable::blend_tileable3,
+    tileable::Tileable3,
 };
 
 // 2D Simplex skew/unskew factors:
@@ -448,6 +448,6 @@ impl TileableNoise3 for Simplex {
         period_y: f64,
         period_z: f64,
     ) -> f64 {
-        blend_tileable3(self, x, y, z, period_x, period_y, period_z)
+        Tileable3::blend(self, x, y, z, period_x, period_y, period_z)
     }
 }

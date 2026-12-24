@@ -41,7 +41,7 @@ pub use fbm::{Fbm, FractalMode};
 use hash::{assert_positive_period2, assert_positive_period3, clamp};
 pub use perlin::Perlin;
 pub use simplex::Simplex;
-pub use tileable::{Tileable2, Tileable3, blend_tileable2, blend_tileable3};
+pub use tileable::{Tileable2, Tileable3};
 pub use worley::{DistanceMetric, ReturnType, Worley, WorleySample};
 
 /// Trait implemented by deterministic noise generators seeded by a `u32`.
@@ -69,6 +69,24 @@ pub trait Noise2 {
     fn sample2_01(&self, x: f64, y: f64) -> f64 {
         clamp(self.sample2(x, y) * 0.5 + 0.5, 0.0, 1.0)
     }
+
+    /// Samples a `width * height` row-major 2D grid.
+    ///
+    /// Sample `(ix, iy)` is evaluated at `(ix as f64 * scale_x, iy as f64 * scale_y)`.
+    fn grid2(&self, width: usize, height: usize, scale_x: f64, scale_y: f64) -> Vec<f64> {
+        let mut out = Vec::with_capacity(width * height);
+        let mut y = 0usize;
+        while y < height {
+            let fy = y as f64 * scale_y;
+            let mut x = 0usize;
+            while x < width {
+                out.push(self.sample2(x as f64 * scale_x, fy));
+                x += 1;
+            }
+            y += 1;
+        }
+        out
+    }
 }
 
 /// 3-dimensional procedural noise generator returning values in `[-1.0, 1.0]`.
@@ -86,6 +104,35 @@ pub trait Noise3 {
     #[inline]
     fn sample3_01(&self, x: f64, y: f64, z: f64) -> f64 {
         clamp(self.sample3(x, y, z) * 0.5 + 0.5, 0.0, 1.0)
+    }
+
+    /// Samples a `width * height * depth` 3D volume (`z * height * width + y * width + x`).
+    fn grid3(
+        &self,
+        width: usize,
+        height: usize,
+        depth: usize,
+        scale_x: f64,
+        scale_y: f64,
+        scale_z: f64,
+    ) -> Vec<f64> {
+        let mut out = Vec::with_capacity(width * height * depth);
+        let mut z = 0usize;
+        while z < depth {
+            let fz = z as f64 * scale_z;
+            let mut y = 0usize;
+            while y < height {
+                let fy = y as f64 * scale_y;
+                let mut x = 0usize;
+                while x < width {
+                    out.push(self.sample3(x as f64 * scale_x, fy, fz));
+                    x += 1;
+                }
+                y += 1;
+            }
+            z += 1;
+        }
+        out
     }
 }
 
@@ -115,6 +162,41 @@ pub trait TileableNoise2 {
             0.0,
             1.0,
         )
+    }
+
+    /// Samples a seamlessly tileable `width * height` row-major 2D grid.
+    ///
+    /// Sample `(ix, iy)` is evaluated at `(ix / width * period_x, iy / height * period_y)`
+    /// with tile periods `(period_x, period_y)` so the left/right and top/bottom borders
+    /// wrap seamlessly.
+    ///
+    /// # Panics
+    /// Panics if `period_x` or `period_y` is not finite and strictly positive.
+    fn grid2_tileable(
+        &self,
+        width: usize,
+        height: usize,
+        period_x: f64,
+        period_y: f64,
+    ) -> Vec<f64> {
+        assert_positive_period2(period_x, period_y);
+        let mut out = Vec::with_capacity(width * height);
+        if width == 0 || height == 0 {
+            return out;
+        }
+        let inv_w = period_x / width as f64;
+        let inv_h = period_y / height as f64;
+        let mut y = 0usize;
+        while y < height {
+            let fy = y as f64 * inv_h;
+            let mut x = 0usize;
+            while x < width {
+                out.push(self.sample2_tileable(x as f64 * inv_w, fy, period_x, period_y));
+                x += 1;
+            }
+            y += 1;
+        }
+        out
     }
 }
 
@@ -173,6 +255,52 @@ pub trait TileableNoise3 {
             1.0,
         )
     }
+
+    /// Samples a seamlessly tileable `width * height * depth` 3D volume.
+    ///
+    /// # Panics
+    /// Panics if any period is not finite and strictly positive.
+    fn grid3_tileable(
+        &self,
+        width: usize,
+        height: usize,
+        depth: usize,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> Vec<f64> {
+        assert_positive_period3(period_x, period_y, period_z);
+        let mut out = Vec::with_capacity(width * height * depth);
+        if width == 0 || height == 0 || depth == 0 {
+            return out;
+        }
+        let inv_w = period_x / width as f64;
+        let inv_h = period_y / height as f64;
+        let inv_d = period_z / depth as f64;
+        let mut z = 0usize;
+        while z < depth {
+            let fz = z as f64 * inv_d;
+            let mut y = 0usize;
+            while y < height {
+                let fy = y as f64 * inv_h;
+                let mut x = 0usize;
+                while x < width {
+                    out.push(self.sample3_tileable(
+                        x as f64 * inv_w,
+                        fy,
+                        fz,
+                        period_x,
+                        period_y,
+                        period_z,
+                    ));
+                    x += 1;
+                }
+                y += 1;
+            }
+            z += 1;
+        }
+        out
+    }
 }
 
 impl<T: Noise2 + ?Sized> Noise2 for &T {
@@ -209,132 +337,4 @@ impl<T: TileableNoise3 + ?Sized> TileableNoise3 for &T {
     ) -> f64 {
         (**self).sample3_tileable(x, y, z, period_x, period_y, period_z)
     }
-}
-
-/// Samples a `width * height` row-major 2D grid using `noise`.
-///
-/// Sample `(ix, iy)` is evaluated at `(ix as f64 * scale_x, iy as f64 * scale_y)`.
-pub fn grid2<N: Noise2 + ?Sized>(
-    noise: &N,
-    width: usize,
-    height: usize,
-    scale_x: f64,
-    scale_y: f64,
-) -> Vec<f64> {
-    let mut out = Vec::with_capacity(width * height);
-    let mut y = 0usize;
-    while y < height {
-        let fy = y as f64 * scale_y;
-        let mut x = 0usize;
-        while x < width {
-            out.push(noise.sample2(x as f64 * scale_x, fy));
-            x += 1;
-        }
-        y += 1;
-    }
-    out
-}
-
-/// Samples a seamlessly tileable `width * height` row-major 2D grid using `noise`.
-///
-/// Sample `(ix, iy)` is evaluated at `(ix / width * period_x, iy / height * period_y)`
-/// with tile periods `(period_x, period_y)` so the left/right and top/bottom borders
-/// wrap seamlessly.
-pub fn grid2_tileable<N: TileableNoise2 + ?Sized>(
-    noise: &N,
-    width: usize,
-    height: usize,
-    period_x: f64,
-    period_y: f64,
-) -> Vec<f64> {
-    assert_positive_period2(period_x, period_y);
-    let mut out = Vec::with_capacity(width * height);
-    if width == 0 || height == 0 {
-        return out;
-    }
-    let inv_w = period_x / width as f64;
-    let inv_h = period_y / height as f64;
-    let mut y = 0usize;
-    while y < height {
-        let fy = y as f64 * inv_h;
-        let mut x = 0usize;
-        while x < width {
-            out.push(noise.sample2_tileable(x as f64 * inv_w, fy, period_x, period_y));
-            x += 1;
-        }
-        y += 1;
-    }
-    out
-}
-
-/// Samples a `width * height * depth` 3D volume (`z * height * width + y * width + x`).
-pub fn grid3<N: Noise3 + ?Sized>(
-    noise: &N,
-    width: usize,
-    height: usize,
-    depth: usize,
-    scale_x: f64,
-    scale_y: f64,
-    scale_z: f64,
-) -> Vec<f64> {
-    let mut out = Vec::with_capacity(width * height * depth);
-    let mut z = 0usize;
-    while z < depth {
-        let fz = z as f64 * scale_z;
-        let mut y = 0usize;
-        while y < height {
-            let fy = y as f64 * scale_y;
-            let mut x = 0usize;
-            while x < width {
-                out.push(noise.sample3(x as f64 * scale_x, fy, fz));
-                x += 1;
-            }
-            y += 1;
-        }
-        z += 1;
-    }
-    out
-}
-
-/// Samples a seamlessly tileable `width * height * depth` 3D volume.
-pub fn grid3_tileable<N: TileableNoise3 + ?Sized>(
-    noise: &N,
-    width: usize,
-    height: usize,
-    depth: usize,
-    period_x: f64,
-    period_y: f64,
-    period_z: f64,
-) -> Vec<f64> {
-    assert_positive_period3(period_x, period_y, period_z);
-    let mut out = Vec::with_capacity(width * height * depth);
-    if width == 0 || height == 0 || depth == 0 {
-        return out;
-    }
-    let inv_w = period_x / width as f64;
-    let inv_h = period_y / height as f64;
-    let inv_d = period_z / depth as f64;
-    let mut z = 0usize;
-    while z < depth {
-        let fz = z as f64 * inv_d;
-        let mut y = 0usize;
-        while y < height {
-            let fy = y as f64 * inv_h;
-            let mut x = 0usize;
-            while x < width {
-                out.push(noise.sample3_tileable(
-                    x as f64 * inv_w,
-                    fy,
-                    fz,
-                    period_x,
-                    period_y,
-                    period_z,
-                ));
-                x += 1;
-            }
-            y += 1;
-        }
-        z += 1;
-    }
-    out
 }

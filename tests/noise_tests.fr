@@ -1,7 +1,6 @@
 use noise::{
     DistanceMetric, Fbm, FractalMode, Noise2, Noise3, Perlin, ReturnType, Seedable, Simplex,
-    Tileable2, Tileable3, TileableNoise2, TileableNoise3, Worley, blend_tileable2, blend_tileable3,
-    grid2, grid2_tileable, grid3, grid3_tileable,
+    Tileable2, Tileable3, TileableNoise2, TileableNoise3, Worley,
 };
 
 #[test]
@@ -491,13 +490,13 @@ fn tileable_adapters_blend_helpers_and_grids() {
     assert!((t3.sample3(0.3, 1.2, 2.7) - t3.sample3(4.3, 5.2, 6.7)).abs() < 1e-12);
     assert!((t3.sample3_f32(0.3, 1.2, 2.7) - t3.sample3_f32(4.3, 5.2, 6.7)).abs() < 1e-6);
 
-    // Direct blend_tileable2 / blend_tileable3 helpers
+    // Direct Tileable2::blend / Tileable3::blend helpers
     let p = Perlin::new(15);
-    let b2_a = blend_tileable2(&p, 0.7, 1.3, 4.0, 4.0);
-    let b2_b = blend_tileable2(&p, 4.7, 5.3, 4.0, 4.0);
+    let b2_a = Tileable2::blend(&p, 0.7, 1.3, 4.0, 4.0);
+    let b2_b = Tileable2::blend(&p, 4.7, 5.3, 4.0, 4.0);
     assert!((b2_a - b2_b).abs() < 1e-12);
-    let b3_a = blend_tileable3(&p, 0.7, 1.3, 2.1, 4.0, 4.0, 4.0);
-    let b3_b = blend_tileable3(&p, 4.7, 5.3, 6.1, 4.0, 4.0, 4.0);
+    let b3_a = Tileable3::blend(&p, 0.7, 1.3, 2.1, 4.0, 4.0, 4.0);
+    let b3_b = Tileable3::blend(&p, 4.7, 5.3, 6.1, 4.0, 4.0, 4.0);
     assert!((b3_a - b3_b).abs() < 1e-12);
 
     // Reference forwarding (&T)
@@ -514,19 +513,19 @@ fn tileable_adapters_blend_helpers_and_grids() {
     );
 
     // Grids
-    let g2 = grid2(&p, 16, 12, 0.1, 0.1);
+    let g2 = p.grid2(16, 12, 0.1, 0.1);
     assert_eq!(g2.len(), 192);
     assert!((g2[3 * 16 + 5] - p.sample2(0.5, 0.3)).abs() < 1e-12);
 
-    let tg2 = grid2_tileable(&t2, 32, 32, 4.0, 4.0);
+    let tg2 = t2.grid2_tileable(32, 32, 4.0, 4.0);
     assert_eq!(tg2.len(), 1024);
-    assert!(grid2_tileable(&t2, 0, 10, 4.0, 4.0).is_empty());
+    assert!(t2.grid2_tileable(0, 10, 4.0, 4.0).is_empty());
 
-    let g3 = grid3(&p, 4, 4, 4, 0.25, 0.25, 0.25);
+    let g3 = p.grid3(4, 4, 4, 0.25, 0.25, 0.25);
     assert_eq!(g3.len(), 64);
-    let tg3 = grid3_tileable(&t3, 4, 4, 4, 4.0, 4.0, 4.0);
+    let tg3 = t3.grid3_tileable(4, 4, 4, 4.0, 4.0, 4.0);
     assert_eq!(tg3.len(), 64);
-    assert!(grid3_tileable(&t3, 4, 0, 4, 4.0, 4.0, 4.0).is_empty());
+    assert!(t3.grid3_tileable(4, 0, 4, 4.0, 4.0, 4.0).is_empty());
 }
 
 #[test]

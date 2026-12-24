@@ -57,19 +57,10 @@ impl Perlin {
     }
 
     #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn sample3_lattice(
-        &self,
-        x0: i32,
-        y0: i32,
-        z0: i32,
-        x1: i32,
-        y1: i32,
-        z1: i32,
-        fx: f64,
-        fy: f64,
-        fz: f64,
-    ) -> f64 {
+    fn sample3_lattice(&self, p0: (i32, i32, i32), p1: (i32, i32, i32), f: (f64, f64, f64)) -> f64 {
+        let (x0, y0, z0) = p0;
+        let (x1, y1, z1) = p1;
+        let (fx, fy, fz) = f;
         let u = fade(fx);
         let v = fade(fy);
         let w = fade(fz);
@@ -140,15 +131,9 @@ impl Noise3 for Perlin {
         let fy = y - yf;
         let fz = z - zf;
         self.sample3_lattice(
-            x0,
-            y0,
-            z0,
-            x0.wrapping_add(1),
-            y0.wrapping_add(1),
-            z0.wrapping_add(1),
-            fx,
-            fy,
-            fz,
+            (x0, y0, z0),
+            (x0.wrapping_add(1), y0.wrapping_add(1), z0.wrapping_add(1)),
+            (fx, fy, fz),
         )
     }
 }
@@ -212,6 +197,6 @@ impl TileableNoise3 for Perlin {
         let y1 = wrap_i32(y0_raw.wrapping_add(1), py);
         let z1 = wrap_i32(z0_raw.wrapping_add(1), pz);
 
-        self.sample3_lattice(x0, y0, z0, x1, y1, z1, fx, fy, fz)
+        self.sample3_lattice((x0, y0, z0), (x1, y1, z1), (fx, fy, fz))
     }
 }

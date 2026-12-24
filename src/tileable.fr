@@ -61,6 +61,41 @@ impl<N> Tileable2<N> {
     }
 }
 
+impl<N: Noise2> Tileable2<N> {
+    /// Evaluates any 2D noise source seamlessly with period `(period_x, period_y)` using a
+    /// `C2`-continuous variance-preserving cosine-quintic cross-fade (`w0^2 + w1^2 = 1`).
+    ///
+    /// Prefer the native [`TileableNoise2`] implementations on [`crate::Perlin`],
+    /// [`crate::Simplex`], and [`crate::Worley`] when available; this associated function allows
+    /// custom [`Noise2`] implementations to be tiled seamlessly as well.
+    ///
+    /// # Panics
+    /// Panics if `period_x` or `period_y` is not finite and strictly positive.
+    pub fn blend(source: &N, x: f64, y: f64, period_x: f64, period_y: f64) -> f64 {
+        assert_positive_period2(period_x, period_y);
+
+        let ux = wrap_f64(x, period_x);
+        let uy = wrap_f64(y, period_y);
+
+        let ax = fade(ux / period_x) * FRAC_PI_2;
+        let ay = fade(uy / period_y) * FRAC_PI_2;
+
+        let wx0 = ax.cos();
+        let wx1 = ax.sin();
+        let wy0 = ay.cos();
+        let wy1 = ay.sin();
+
+        let v00 = source.sample2(ux, uy);
+        let v10 = source.sample2(ux - period_x, uy);
+        let v01 = source.sample2(ux, uy - period_y);
+        let v11 = source.sample2(ux - period_x, uy - period_y);
+
+        let bx0 = wx0 * v00 + wx1 * v10;
+        let bx1 = wx0 * v01 + wx1 * v11;
+        clamp(wy0 * bx0 + wy1 * bx1, -1.0, 1.0)
+    }
+}
+
 impl<N: TileableNoise2> Noise2 for Tileable2<N> {
     #[inline]
     fn sample2(&self, x: f64, y: f64) -> f64 {
@@ -132,6 +167,59 @@ impl<N> Tileable3<N> {
     }
 }
 
+impl<N: Noise3> Tileable3<N> {
+    /// Evaluates any 3D noise source seamlessly with period `(period_x, period_y, period_z)` using
+    /// a `C2`-continuous variance-preserving cosine-quintic cross-fade (`w0^2 + w1^2 = 1`).
+    ///
+    /// # Panics
+    /// Panics if any period is not finite and strictly positive.
+    pub fn blend(
+        source: &N,
+        x: f64,
+        y: f64,
+        z: f64,
+        period_x: f64,
+        period_y: f64,
+        period_z: f64,
+    ) -> f64 {
+        assert_positive_period3(period_x, period_y, period_z);
+
+        let ux = wrap_f64(x, period_x);
+        let uy = wrap_f64(y, period_y);
+        let uz = wrap_f64(z, period_z);
+
+        let ax = fade(ux / period_x) * FRAC_PI_2;
+        let ay = fade(uy / period_y) * FRAC_PI_2;
+        let az = fade(uz / period_z) * FRAC_PI_2;
+
+        let wx0 = ax.cos();
+        let wx1 = ax.sin();
+        let wy0 = ay.cos();
+        let wy1 = ay.sin();
+        let wz0 = az.cos();
+        let wz1 = az.sin();
+
+        let v000 = source.sample3(ux, uy, uz);
+        let v100 = source.sample3(ux - period_x, uy, uz);
+        let v010 = source.sample3(ux, uy - period_y, uz);
+        let v110 = source.sample3(ux - period_x, uy - period_y, uz);
+        let v001 = source.sample3(ux, uy, uz - period_z);
+        let v101 = source.sample3(ux - period_x, uy, uz - period_z);
+        let v011 = source.sample3(ux, uy - period_y, uz - period_z);
+        let v111 = source.sample3(ux - period_x, uy - period_y, uz - period_z);
+
+        let bx00 = wx0 * v000 + wx1 * v100;
+        let bx10 = wx0 * v010 + wx1 * v110;
+        let bx01 = wx0 * v001 + wx1 * v101;
+        let bx11 = wx0 * v011 + wx1 * v111;
+
+        let bxy0 = wy0 * bx00 + wy1 * bx10;
+        let bxy1 = wy0 * bx01 + wy1 * bx11;
+
+        clamp(wz0 * bxy0 + wz1 * bxy1, -1.0, 1.0)
+    }
+}
+
 impl<N: TileableNoise3> Noise3 for Tileable3<N> {
     #[inline]
     fn sample3(&self, x: f64, y: f64, z: f64) -> f64 {
@@ -154,88 +242,4 @@ impl<N: TileableNoise3> TileableNoise3 for Tileable3<N> {
         self.source
             .sample3_tileable(x, y, z, period_x, period_y, period_z)
     }
-}
-
-/// Evaluates any 2D noise source seamlessly with period `(period_x, period_y)` using a
-/// `C2`-continuous variance-preserving cosine-quintic cross-fade (`w0^2 + w1^2 = 1`).
-///
-/// Prefer the native [`TileableNoise2`] implementations on [`crate::Perlin`],
-/// [`crate::Simplex`], and [`crate::Worley`] when available; this helper allows custom
-/// [`Noise2`] implementations to be tiled seamlessly as well.
-pub fn blend_tileable2<N: Noise2 + ?Sized>(
-    source: &N,
-    x: f64,
-    y: f64,
-    period_x: f64,
-    period_y: f64,
-) -> f64 {
-    assert_positive_period2(period_x, period_y);
-
-    let ux = wrap_f64(x, period_x);
-    let uy = wrap_f64(y, period_y);
-
-    let ax = fade(ux / period_x) * FRAC_PI_2;
-    let ay = fade(uy / period_y) * FRAC_PI_2;
-
-    let wx0 = ax.cos();
-    let wx1 = ax.sin();
-    let wy0 = ay.cos();
-    let wy1 = ay.sin();
-
-    let v00 = source.sample2(ux, uy);
-    let v10 = source.sample2(ux - period_x, uy);
-    let v01 = source.sample2(ux, uy - period_y);
-    let v11 = source.sample2(ux - period_x, uy - period_y);
-
-    let bx0 = wx0 * v00 + wx1 * v10;
-    let bx1 = wx0 * v01 + wx1 * v11;
-    clamp(wy0 * bx0 + wy1 * bx1, -1.0, 1.0)
-}
-
-/// Evaluates any 3D noise source seamlessly with period `(period_x, period_y, period_z)` using a
-/// `C2`-continuous variance-preserving cosine-quintic cross-fade (`w0^2 + w1^2 = 1`).
-pub fn blend_tileable3<N: Noise3 + ?Sized>(
-    source: &N,
-    x: f64,
-    y: f64,
-    z: f64,
-    period_x: f64,
-    period_y: f64,
-    period_z: f64,
-) -> f64 {
-    assert_positive_period3(period_x, period_y, period_z);
-
-    let ux = wrap_f64(x, period_x);
-    let uy = wrap_f64(y, period_y);
-    let uz = wrap_f64(z, period_z);
-
-    let ax = fade(ux / period_x) * FRAC_PI_2;
-    let ay = fade(uy / period_y) * FRAC_PI_2;
-    let az = fade(uz / period_z) * FRAC_PI_2;
-
-    let wx0 = ax.cos();
-    let wx1 = ax.sin();
-    let wy0 = ay.cos();
-    let wy1 = ay.sin();
-    let wz0 = az.cos();
-    let wz1 = az.sin();
-
-    let v000 = source.sample3(ux, uy, uz);
-    let v100 = source.sample3(ux - period_x, uy, uz);
-    let v010 = source.sample3(ux, uy - period_y, uz);
-    let v110 = source.sample3(ux - period_x, uy - period_y, uz);
-    let v001 = source.sample3(ux, uy, uz - period_z);
-    let v101 = source.sample3(ux - period_x, uy, uz - period_z);
-    let v011 = source.sample3(ux, uy - period_y, uz - period_z);
-    let v111 = source.sample3(ux - period_x, uy - period_y, uz - period_z);
-
-    let bx00 = wx0 * v000 + wx1 * v100;
-    let bx10 = wx0 * v010 + wx1 * v110;
-    let bx01 = wx0 * v001 + wx1 * v101;
-    let bx11 = wx0 * v011 + wx1 * v111;
-
-    let bxy0 = wy0 * bx00 + wy1 * bx10;
-    let bxy1 = wy0 * bx01 + wy1 * bx11;
-
-    clamp(wz0 * bxy0 + wz1 * bxy1, -1.0, 1.0)
 }
