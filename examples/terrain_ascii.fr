@@ -1,0 +1,36 @@
+//! Prints an ASCII heightmap generated with tileable FBM Simplex noise and a Worley cellular
+//! crack pattern.
+
+use noise::{Fbm, FractalMode, Noise2, ReturnType, Simplex, TileableNoise2, Worley};
+
+fn render_ascii(grid: &[f64], width: usize, height: usize) {
+    let ramp = b" .:-=+*#%@";
+    for y in 0..height {
+        let mut line = String::with_capacity(width);
+        for x in 0..width {
+            let v = (grid[y * width + x] * 0.5 + 0.5).clamp(0.0, 1.0);
+            let idx = ((v * (ramp.len() - 1) as f64).round() as usize).min(ramp.len() - 1);
+            line.push(ramp[idx] as char);
+        }
+        println!("{}", line);
+    }
+}
+
+fn main() {
+    let width = 48usize;
+    let height = 16usize;
+
+    let terrain = Fbm::new(Simplex::new(42))
+        .with_octaves(5)
+        .with_lacunarity(2.0)
+        .with_persistence(0.5)
+        .with_mode(FractalMode::Standard);
+    let terrain_grid = terrain.grid2_tileable(width, height, 4.0, 4.0);
+    println!("=== Tileable FBM Simplex Terrain ===");
+    render_ascii(&terrain_grid, width, height);
+
+    let cells = Worley::new(99).with_return_type(ReturnType::Distance2Sub);
+    let cell_grid = cells.grid2(width, height, 0.12, 0.24);
+    println!("\n=== Worley Cellular Cracks (F2 - F1) ===");
+    render_ascii(&cell_grid, width, height);
+}

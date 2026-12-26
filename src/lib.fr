@@ -73,8 +73,15 @@ pub trait Noise2 {
     /// Samples a `width * height` row-major 2D grid.
     ///
     /// Sample `(ix, iy)` is evaluated at `(ix as f64 * scale_x, iy as f64 * scale_y)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width * height` overflows `usize`.
     fn grid2(&self, width: usize, height: usize, scale_x: f64, scale_y: f64) -> Vec<f64> {
-        let mut out = Vec::with_capacity(width * height);
+        let len = width
+            .checked_mul(height)
+            .expect("grid2 dimensions overflow usize");
+        let mut out = Vec::with_capacity(len);
         let mut y = 0usize;
         while y < height {
             let fy = y as f64 * scale_y;
@@ -107,6 +114,10 @@ pub trait Noise3 {
     }
 
     /// Samples a `width * height * depth` 3D volume (`z * height * width + y * width + x`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width * height * depth` overflows `usize`.
     fn grid3(
         &self,
         width: usize,
@@ -116,7 +127,11 @@ pub trait Noise3 {
         scale_y: f64,
         scale_z: f64,
     ) -> Vec<f64> {
-        let mut out = Vec::with_capacity(width * height * depth);
+        let len = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(depth))
+            .expect("grid3 dimensions overflow usize");
+        let mut out = Vec::with_capacity(len);
         let mut z = 0usize;
         while z < depth {
             let fz = z as f64 * scale_z;
@@ -171,7 +186,8 @@ pub trait TileableNoise2 {
     /// wrap seamlessly.
     ///
     /// # Panics
-    /// Panics if `period_x` or `period_y` is not finite and strictly positive.
+    /// Panics if `period_x` or `period_y` is not finite and strictly positive, or if
+    /// `width * height` overflows `usize`.
     fn grid2_tileable(
         &self,
         width: usize,
@@ -180,7 +196,10 @@ pub trait TileableNoise2 {
         period_y: f64,
     ) -> Vec<f64> {
         assert_positive_period2(period_x, period_y);
-        let mut out = Vec::with_capacity(width * height);
+        let len = width
+            .checked_mul(height)
+            .expect("grid2_tileable dimensions overflow usize");
+        let mut out = Vec::with_capacity(len);
         if width == 0 || height == 0 {
             return out;
         }
@@ -259,7 +278,8 @@ pub trait TileableNoise3 {
     /// Samples a seamlessly tileable `width * height * depth` 3D volume.
     ///
     /// # Panics
-    /// Panics if any period is not finite and strictly positive.
+    /// Panics if any period is not finite and strictly positive, or if
+    /// `width * height * depth` overflows `usize`.
     fn grid3_tileable(
         &self,
         width: usize,
@@ -270,7 +290,11 @@ pub trait TileableNoise3 {
         period_z: f64,
     ) -> Vec<f64> {
         assert_positive_period3(period_x, period_y, period_z);
-        let mut out = Vec::with_capacity(width * height * depth);
+        let len = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(depth))
+            .expect("grid3_tileable dimensions overflow usize");
+        let mut out = Vec::with_capacity(len);
         if width == 0 || height == 0 || depth == 0 {
             return out;
         }

@@ -73,6 +73,9 @@ pub struct WorleySample {
 /// For unnormalized distances, call [`Worley::evaluate2`], [`Worley::evaluate3`],
 /// [`Worley::evaluate2_tileable`], or [`Worley::evaluate3_tileable`].
 ///
+/// Cell coordinates are indexed as `i32` (`coord.floor() as i32`), so world coordinates whose
+/// magnitude exceeds `i32::MAX` saturate at cell boundaries.
+///
 /// # Examples
 ///
 /// ```
@@ -223,6 +226,10 @@ impl Worley {
     }
 
     /// Evaluates raw 2D Worley features with seamless periodic cell wrapping.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `period_x` or `period_y` is not finite and strictly positive.
     pub fn evaluate2_tileable(&self, x: f64, y: f64, period_x: f64, period_y: f64) -> WorleySample {
         let (px_int, sx) = lattice_period(period_x);
         let (py_int, sy) = lattice_period(period_y);
@@ -263,6 +270,10 @@ impl Worley {
     }
 
     /// Evaluates raw 3D Worley features with seamless periodic cell wrapping.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `period_x`, `period_y`, or `period_z` is not finite and strictly positive.
     pub fn evaluate3_tileable(
         &self,
         x: f64,

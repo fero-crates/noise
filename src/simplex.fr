@@ -5,7 +5,8 @@ use std::f64::consts::TAU;
 use crate::{
     Noise2, Noise3, Seedable, TileableNoise2, TileableNoise3,
     hash::{
-        assert_positive_period2, grad2_dot, grad3_dot, grad4_dot, hash2, hash3, hash4, wrap_f64,
+        assert_positive_period2, clamp, grad2_dot, grad3_dot, grad4_dot, hash2, hash3, hash4,
+        wrap_f64,
     },
     tileable::Tileable3,
 };
@@ -36,6 +37,9 @@ const G4: f64 = 0.1381966011250105;
 ///   isotropic, constant-variance, distortion-free tiling for any positive period.
 /// - **3D seamless tiling** (`TileableNoise3`) applies a `C2`-continuous variance-preserving
 ///   periodic cross-fade across all three axes.
+///
+/// Lattice coordinates are indexed as `i32` (`coord.floor() as i32`), so world coordinates whose
+/// magnitude exceeds `i32::MAX` saturate at lattice boundaries.
 ///
 /// # Examples
 ///
@@ -239,7 +243,7 @@ impl Simplex {
         }
 
         // Exact r^2 = 0.5 falloff guarantees C2 continuity across all 4-simplex faces.
-        62.0 * sum
+        clamp(62.0 * sum, -1.0, 1.0)
     }
 }
 
@@ -312,7 +316,7 @@ impl Noise2 for Simplex {
         }
 
         // Unit-length 2D gradients have peak sum ~0.0101; 99.0 normalizes to [-1, 1].
-        99.0 * sum
+        clamp(99.0 * sum, -1.0, 1.0)
     }
 }
 
@@ -419,7 +423,7 @@ impl Noise3 for Simplex {
         }
 
         // Exact r^2 = 0.5 falloff guarantees C2 continuity across all tetrahedral faces.
-        72.0 * sum
+        clamp(72.0 * sum, -1.0, 1.0)
     }
 }
 

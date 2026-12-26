@@ -35,11 +35,13 @@ jobs:
           "$env:USERPROFILE\.fero\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Check formatting
-        if: runner.os != 'Windows'
         run: fero fmt --check
 
+      - name: Lint
+        run: fero check --all-targets -D warnings
+
       - name: Run tests
-        run: fero test --check -D warnings
+        run: fero test
 
       - name: Check benchmarks
         run: fero bench --no-run --check -D warnings

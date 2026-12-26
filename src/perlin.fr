@@ -16,6 +16,9 @@ use crate::{
 /// Tileable sampling wraps integer lattice coordinates natively modulo the period,
 /// producing exact seamless tiles with zero blending artifacts.
 ///
+/// Lattice coordinates are indexed as `i32` (`coord.floor() as i32`), so world coordinates whose
+/// magnitude exceeds `i32::MAX` saturate at lattice boundaries.
+///
 /// # Examples
 ///
 /// ```

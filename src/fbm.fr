@@ -101,6 +101,10 @@ impl<N> Fbm<N> {
     }
 
     /// Sets the base sampling frequency (must be finite and positive).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `frequency` is not finite or `frequency <= 0.0`.
     #[inline]
     pub fn with_frequency(mut self, frequency: f64) -> Fbm<N> {
         assert!(
@@ -113,6 +117,10 @@ impl<N> Fbm<N> {
 
     /// Sets the lacunarity (frequency multiplier between successive octaves; must be finite and
     /// positive).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lacunarity` is not finite or `lacunarity <= 0.0`.
     #[inline]
     pub fn with_lacunarity(mut self, lacunarity: f64) -> Fbm<N> {
         assert!(
@@ -124,6 +132,10 @@ impl<N> Fbm<N> {
     }
 
     /// Sets the persistence / gain (amplitude multiplier between successive octaves).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `persistence` is not finite or `persistence < 0.0`.
     #[inline]
     pub fn with_persistence(mut self, persistence: f64) -> Fbm<N> {
         assert!(
